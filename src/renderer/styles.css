@@ -246,3 +246,11 @@ details.fine summary { cursor: pointer; padding: 8px 0; color: var(--muted); fon
 #preview.grab { cursor: grab; }
 #preview.ns { cursor: ns-resize; }
 #preview.dragging { cursor: grabbing; }
+
+.modal-card.wide { width: min(1100px, 94vw); }
+.report-wrap { overflow-x: auto; margin: 8px 0 14px; }
+table.report { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+table.report th, table.report td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.report th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+table.report td.ok { color: #4ade80; }
+table.report td.warn { color: #fbbf24; }

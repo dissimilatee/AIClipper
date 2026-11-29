@@ -9,6 +9,16 @@ const { bins, run } = require('./tools');
 const Layout = require('../shared/layout');
 const Cuts = require('../shared/cuts');
 
+// Папка с готовыми клипами: «Клипы <ник стримера>» (по «Порядку монтажа»).
+function nickOf(handle) {
+  return String(handle || '').trim().replace(/^@+/, '').replace(/[\\/:*?"<>|]/g, '').trim();
+}
+function clipsDir(project) {
+  const nick = nickOf(project.style && project.style.handle);
+  return path.join(project.dir, nick ? `${tr('Клипы')} ${nick}` : tr('Клипы'));
+}
+const clipFileName = (index) => `clip_${String(index + 1).padStart(2, '0')}.mp4`;
+
 function safeName(s) {
   return (
     String(s || 'clip')
@@ -110,13 +120,12 @@ function concatGraph(segs, clipStart, hasAudio) {
   return parts.join(';');
 }
 
-async function exportClip({ project, clip, index, frames, settings, key, words }, onProgress) {
+async function exportClip({ project, clip, index, frames, settings, key, words, peaks }, onProgress) {
   const { ffmpeg } = bins();
   if (!ffmpeg) throw new Error(tr('Не найден ffmpeg. Установите: brew install ffmpeg'));
-  const exportsDir = path.join(project.dir, 'exports');
+  const exportsDir = clipsDir(project);
   fs.mkdirSync(exportsDir, { recursive: true });
-  const base = `${String(index + 1).padStart(2, '0')} ${safeName(clip.title)}`;
-  const outPath = path.join(exportsDir, base + '.mp4');
+  const outPath = path.join(exportsDir, clipFileName(index));
   const span = clip.end - clip.start;
   const tl = Cuts.timeline(clip, words || []);
   const jump = tl.segs.length > 1 || Math.abs(tl.duration - span) > 0.05;
@@ -138,7 +147,7 @@ async function exportClip({ project, clip, index, frames, settings, key, words }
       fs.writeFileSync(path.join(tmp, 'overlay.txt'), lines.join('\n'));
     }
 
-    const fps = Math.min(60, Math.max(24, Math.round(project.fps || 30)));
+    const fps = 30; // «Стиль клипа»: 1080×1920, 30 к/с, H.264, AAC
     let graph;
     let audioOut = null;
     if (jump) {
@@ -177,13 +186,11 @@ async function exportClip({ project, clip, index, frames, settings, key, words }
       await encode([...input, ...common, ...sw, outPath], key, duration, onProgress, tmp);
     }
 
-    const tags = (clip.hashtags || []).map((h) => '#' + h).join(' ');
-    fs.writeFileSync(
-      path.join(exportsDir, base + '.txt'),
-      `${clip.title}\n\n${clip.caption || ''}\n\n${tags}\n`
-    );
+    writeCaptions(project, exportsDir, path.basename(outPath), clip);
+    onProgress(99);
+    const check = await checkClip(outPath, { clip, tl, peaks, key });
     onProgress(100);
-    return outPath;
+    return { path: outPath, check };
   } catch (e) {
     fs.rmSync(outPath, { force: true });
     throw e;
@@ -192,4 +199,68 @@ async function exportClip({ project, clip, index, frames, settings, key, words }
   }
 }
 
-module.exports = { exportClip };
+// «подписи.md»: для каждого клипа — хук, ник стримера, 3–5 хэштегов и строка с текстом кампании.
+function writeCaptions(project, dir, file, clip) {
+  const store = path.join(dir, '.captions.json');
+  let all = {};
+  try {
+    all = JSON.parse(fs.readFileSync(store, 'utf8'));
+  } catch {}
+  const nick = nickOf(project.style && project.style.handle);
+  const tags = (clip.hashtags || []).slice(0, 5).map((h) => '#' + String(h).replace(/^#/, ''));
+  all[file] = {
+    hook: String(clip.title || '').toLocaleUpperCase(),
+    nick: nick ? '@' + nick : '@' + tr('ник_стримера'),
+    tags: tags.join(' '),
+    campaign: (project.style && project.style.campaign && project.style.campaign.trim()) || tr('[текст кампании]'),
+    caption: clip.caption || '',
+  };
+  fs.writeFileSync(store, JSON.stringify(all, null, 1));
+  const md = [`# ${tr('Подписи')}`, ''];
+  for (const f of Object.keys(all).sort()) {
+    const e = all[f];
+    md.push(`## ${f}`, '', e.hook, e.nick, e.tags, e.campaign, '');
+  }
+  fs.writeFileSync(path.join(dir, tr('подписи') + '.md'), md.join('\n'));
+}
+
+// Самопроверка готового клипа («Порядок монтажа», шаг 10): чёрные кадры, звук, тихое начало.
+async function checkClip(file, { clip, tl, peaks, key }) {
+  const issues = [];
+  const { ffmpeg, ffprobe } = bins();
+  try {
+    const pr = await run(ffprobe, ['-v', 'error', '-show_entries', 'stream=codec_type,duration', '-of', 'json', file], { allowFail: true });
+    const st = JSON.parse(pr.stdout || '{}').streams || [];
+    const v = st.find((x) => x.codec_type === 'video');
+    const a = st.find((x) => x.codec_type === 'audio');
+    if (!a) issues.push(tr('нет звука'));
+    else if (v && Number(a.duration) < Number(v.duration) - 0.2) issues.push(tr('звук короче видео на {s} с', { s: (Number(v.duration) - Number(a.duration)).toFixed(1) }));
+  } catch {}
+  try {
+    const r = await run(ffmpeg, ['-hide_banner', '-nostats', '-i', file, '-vf', 'blackdetect=d=0.1:pic_th=0.95:pix_th=0.06', '-an', '-f', 'null', '-'], { key, allowFail: true, onStderr: () => {} });
+    const blacks = [...String(r.stderr).matchAll(/black_start:([\d.]+)\s+black_end:([\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])]);
+    for (const [a, b] of blacks.slice(0, 3)) issues.push(tr('чёрные кадры {a}–{b} с', { a: a.toFixed(1), b: b.toFixed(1) }));
+  } catch (e) {
+    if (e.cancelled) throw e;
+  }
+  // первая секунда должна быть на пике: сравниваем громкость первой секунды с громкостью клипа
+  if (peaks && peaks.length && tl) {
+    const lvAt = (src) => {
+      const i = Math.floor(src * 50);
+      let m = 0;
+      for (let j = i; j < i + 25 && j < peaks.length; j++) m = Math.max(m, peaks[j]);
+      return (m / 255) * 50 - 50;
+    };
+    const levels = [];
+    for (let t = 0; t < tl.duration; t += 0.5) levels.push(lvAt(tl.toSrc(t)));
+    if (levels.length > 6) {
+      const sorted = [...levels].sort((a, b) => a - b);
+      const p75 = sorted[Math.floor(sorted.length * 0.75)];
+      const head = Math.max(levels[0], levels[1]);
+      if (head < p75 - 6) issues.push(tr('начало тише остального клипа на {db} dB — возможно, подводка вместо пика', { db: Math.round(p75 - head) }));
+    }
+  }
+  return { issues };
+}
+
+module.exports = { exportClip, clipsDir, clipFileName, nickOf };

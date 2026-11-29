@@ -14,13 +14,21 @@ const { ENV, bins, run } = require('./tools');
 // ---------- Схемы ответов ----------
 
 const ClipItem = z.object({
-  start: z.number().describe('Clip start, seconds from the beginning of the video'),
-  end: z.number().describe('Clip end, seconds from the beginning of the video'),
-  titles: z.array(z.string()).describe('Exactly 3 different hook titles for the on-screen overlay, best first, each up to 60 characters'),
-  caption: z.string().describe('Post description, 1–2 sentences'),
-  hashtags: z.array(z.string()).describe('3–6 hashtags without the # sign'),
-  score: z.number().describe('Viral potential from 1 to 100'),
-  reason: z.string().describe('One sentence: why this moment will work'),
+  start: z.number().describe('Clip start, seconds from the beginning of the video — at the peak or at most 1 s before it'),
+  end: z.number().describe('Clip end, seconds from the beginning of the video — on the punchline/reaction, at most 2 s after the climax'),
+  titles: z.array(z.string()).describe('Exactly 3 different hooks for the first 2 seconds on screen: 3–6 words, ALL CAPS, in the language of the speech, promising what happens next; best first'),
+  caption: z.string().describe('Post description, 1–2 sentences, in the language of the speech'),
+  hashtags: z.array(z.string()).describe('3–5 hashtags without the # sign (the game, the streamer, the topic)'),
+  scores: z
+    .object({
+      emotion: z.number().describe('1–10: emotion in the first 2 seconds'),
+      context: z.number().describe('1–10: understandable without context'),
+      watch: z.number().describe('1–10: makes you watch to the end'),
+      share: z.number().describe('1–10: makes you send it to a friend'),
+    })
+    .describe('The four rating criteria'),
+  about: z.string().describe('What happens in this moment, one short sentence, in the editor language'),
+  reason: z.string().describe('One sentence: why this moment will go viral, in the editor language'),
   keywords: z.array(z.string()).describe('3–8 words copied exactly from the transcript of this clip that carry the meaning (numbers, names, emotional or key words) — they get highlighted in captions'),
   emojis: z
     .array(z.object({ word: z.string().describe('A word copied exactly from the clip transcript'), emoji: z.string().describe('One fitting emoji') }))
@@ -58,32 +66,104 @@ function buildSegments(words, from = 0, to = Infinity) {
 }
 
 const fmt = (t) => t.toFixed(1);
-const transcriptText = (words, from, to) =>
+const transcriptText = (words, from, to, L = null) =>
   buildSegments(words, from, to)
-    .map((s) => `[${fmt(s.s)}–${fmt(s.e)}] ${s.text}`)
+    .map((s) => {
+      const r = L ? maxRise(L, s.s, s.e) : 0;
+      return `[${fmt(s.s)}–${fmt(s.e)}]${r >= LOUD_DB ? ` 🔊+${Math.round(r)}dB` : ''} ${s.text}`;
+    })
     .join('\n');
+
+// Громкие места без слов (смех, крик): всплеск ≥ 6 dB над обычной речью не ближе 1 с к словам.
+function loudWithoutWords(L, words) {
+  if (!L) return '';
+  const spoken = new Uint8Array(L.rise.length);
+  for (const w of words) for (let t = Math.floor(w.s * 2) - 2; t <= Math.ceil(w.e * 2) + 2; t++) if (t >= 0 && t < spoken.length) spoken[t] = 1;
+  const out = [];
+  for (let i = 0; i < L.rise.length; i++) {
+    if (spoken[i] || L.rise[i] < 6) continue;
+    let j = i;
+    let m = L.rise[i];
+    while (j + 1 < L.rise.length && !spoken[j + 1] && L.rise[j + 1] >= 3) m = Math.max(m, L.rise[++j]);
+    out.push(`${fmt(i / 2)}–${fmt((j + 1) / 2)} (+${Math.round(m)}dB)`);
+    i = j;
+  }
+  return out.length ? out.slice(0, 400).join(', ') : '';
+}
 
 const LANG_NAMES = { ru: 'Russian', uk: 'Ukrainian', en: 'English' };
 function outputLanguage(settings) {
   const l = settings.aiTextLanguage;
-  return LANG_NAMES[l] ? `Write titles, captions and hashtags in ${LANG_NAMES[l]}.` : 'Write titles, captions and hashtags in the same language as the speech in the video.';
+  const editor = LANG_NAMES[settings.uiLang] || 'Russian';
+  const hooks = LANG_NAMES[l]
+    ? `Write hooks, captions and hashtags in ${LANG_NAMES[l]}.`
+    : 'Write hooks, captions and hashtags in the same language as the speech in the video.';
+  return `${hooks} Write "about", "reason" and "note" in ${editor} (the editor language) — if the speech is in another language, "about" is a short translation of what is said.`;
 }
 
+// Правила отбора — из «Правил клипа» пользователя (нарезка стримов для TikTok, Shorts и Reels).
 function systemPrompt(settings) {
-  return `You are an expert short-form video editor who turns long videos (podcasts, interviews, streams, lectures, vlogs) into viral vertical clips for YouTube Shorts, TikTok and Instagram Reels.
+  return `You are an editor who cuts streams (and other long videos) into clips that blow up on TikTok, YouTube Shorts and Instagram Reels.
 
-You receive a timestamped transcript. Pick the moments that will perform best as standalone short videos.
+You receive a timestamped transcript. Lines marked 🔊 had a sharp jump in loudness (shouting, laughter, banging the table — or a loud game sound); the number is how much louder than the surroundings, in dB. There is also a list of loud moments without words (often laughter or a scream).
 
-What makes a good clip:
-- It works without any context from the rest of the video: the viewer understands it from the first second.
-- It opens with a hook in the first 1–3 seconds (a bold claim, a question, a surprising fact, conflict, an emotional peak, a punchline setup). Start the clip at the hook, not at a slow lead-in.
-- It ends on a finished thought, punchline or payoff — never mid-sentence.
-- It has one clear idea, story, insight, joke or emotional moment.
-- Clips must not overlap each other.
+WHAT A MOMENT IS: a short piece that is understandable without context and triggers an emotion within the first 1–2 seconds. Look for:
+- a scream, a squeal, a sudden swear word from surprise;
+- the streamer laughing (especially long, to tears);
+- a fail: crashed, died, everything went wrong;
+- a strange or absurd situation in the game;
+- an argument or dialogue with chat, a reply to a donation;
+- a strong reaction: "what?!", "no way", "it can't be", "did you see that?".
+Signs in the text: exclamations, repeats ("no-no-no"), talking to chat. The best moment is where loudness (🔊) and text coincide.
 
-Timestamps: use the transcript times. Start a clip at the beginning of a phrase and end it at the end of a phrase.
+LENGTH: 20–45 seconds, never more than 59. Shorter is better than longer — cut everything that does not hold attention.
 
-${outputLanguage(settings)} Titles are overlaid on the video as a hook: short, punchy, no clickbait lies, no emojis, no quotes around them. Keywords and emoji words must be copied exactly from the transcript (same spelling) so the app can find them.`;
+START: at the peak or at most 1 second before it. No lead-ins ("so", "let me show you", "okay chat"). If the moment needs context, the hook text gives it — not a minute of video.
+
+END: on the punchline, the reaction or an abrupt cut. Never in the middle of a word. No more than 2 seconds after the climax.
+
+RATING: rate every candidate 1–10 on four criteria — emotion in the first 2 seconds; understandable without context; makes you watch to the end; makes you send it to a friend. Consider 25–30 candidates across the whole video, then return only the best ones with an average of 7 or higher. Clips must not overlap in time.
+
+DO NOT TAKE: boring gameplay without a reaction; game story cutscenes without the streamer reacting; moments with personal data, addresses, phone numbers; insults about nationality, gender and the like; moments where a radio or a song plays loudly in the game (copyrighted music gets the clip blocked).
+
+HOOK: shown big at the top for the first 2 seconds — 3–6 words, ALL CAPS, promising what comes next ("HE DID NOT EXPECT THIS", "CHAT WAS RIGHT"). No emojis, no quotes, no lies.
+
+Timestamps: use the transcript times; start at the beginning of a word and end at the end of a word.
+
+${outputLanguage(settings)} Keywords and emoji words must be copied exactly from the transcript (same spelling) so the app can find them. Pick one keyword per phrase at most — it is shown in yellow.`;
+}
+
+// ---------- Громкость ----------
+// peaks.bin: 50 значений в секунду, 0..255 ↔ −50..0 dB (пик за 20 мс).
+// Уровень каждые 0,5 с и всплески относительно окружения (медиана ±30 с).
+function loudness(peaks) {
+  if (!peaks || !peaks.length) return null;
+  const step = 25;
+  const lv = [];
+  for (let i = 0; i < peaks.length; i += step) {
+    let sum = 0;
+    let n = 0;
+    for (let j = i; j < Math.min(peaks.length, i + step); j++) {
+      sum += peaks[j];
+      n++;
+    }
+    lv.push((sum / n / 255) * 50 - 50);
+  }
+  const W = 60; // ±30 с
+  const rise = new Float32Array(lv.length);
+  for (let i = 0; i < lv.length; i += 10) {
+    const win = lv.slice(Math.max(0, i - W), Math.min(lv.length, i + W)).sort((a, b) => a - b);
+    // база — обычный уровень речи вокруг (80-й перцентиль), а не тишина: так отмечаются именно всплески
+    const base = win[Math.floor(win.length * 0.8)];
+    for (let k = i; k < Math.min(lv.length, i + 10); k++) rise[k] = lv[k] - base;
+  }
+  return { lv, rise, at: (t) => rise[Math.max(0, Math.min(rise.length - 1, Math.floor(t * 2)))] || 0 };
+}
+const LOUD_DB = 7; // ≈ 12% фраз стрима — самые громкие всплески
+function maxRise(L, a, b) {
+  let m = -Infinity;
+  for (let t = a; t <= b; t += 0.5) m = Math.max(m, L.at(t));
+  return m;
 }
 
 // ---------- Вызов модели ----------
@@ -176,29 +256,46 @@ function ask(opts) {
 
 const norm = (w) => String(w).toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 
-async function findClips({ project, words, settings, hint, count, minDuration, maxDuration, append, key }) {
-  const n = count || settings.clipCount || 8;
+async function findClips({ project, words, settings, hint, count, minDuration, maxDuration, append, key, peaks }) {
+  const n = count || settings.clipCount || 10;
   const minD = minDuration || settings.minDuration || 20;
-  const maxD = maxDuration || settings.maxDuration || 60;
+  const maxD = Math.min(59, maxDuration || settings.maxDuration || 45);
+  const L = loudness(peaks);
+  const quiet = loudWithoutWords(L, words);
   const existing = append ? project.clips || [] : [];
   const existingText = existing.length
     ? `\n\nThese clips already exist — do not repeat or overlap them:\n${existing.map((c) => `- ${fmt(c.start)}–${fmt(c.end)}: ${c.title}`).join('\n')}`
     : '';
   const user = `Video: "${project.name}", duration ${fmt(project.duration)} s.
 
-Find up to ${n} best clips. Each clip must be between ${minD} and ${maxD} seconds long. If the video doesn't have ${n} strong moments, return fewer — quality over quantity. Sort by score, best first.${
+Consider 25–30 candidates, rate them and return up to ${n} best clips with an average rating of 7 or higher, without overlaps. Each clip must be between ${minD} and ${maxD} seconds long (never more than 59). If the video doesn't have ${n} strong moments, return fewer — quality over quantity. Sort by rating, best first.${
     hint ? `\n\nExtra instructions from the editor: ${hint}` : ''
   }${existingText}
 
 <transcript>
-${transcriptText(words)}
-</transcript>`;
+${transcriptText(words, 0, Infinity, L)}
+</transcript>${quiet ? `\n\nLoud moments without words (seconds): ${quiet}` : ''}`;
 
   const parsed = await ask({ system: systemPrompt(settings), user, schema: ClipsSchema, settings, key });
+  const avg = (c) => {
+    const v = [c.scores.emotion, c.scores.context, c.scores.watch, c.scores.share].map((x) => Math.max(1, Math.min(10, Number(x) || 1)));
+    return v.reduce((a, b) => a + b, 0) / v.length;
+  };
+  // по правилам берём только среднюю оценку от 7; если таких нет совсем — три лучших
+  let picked = parsed.clips.map((c) => ({ ...c, avg: avg(c) })).sort((a, b) => b.avg - a.avg);
+  const good = picked.filter((c) => c.avg >= 7);
+  picked = good.length ? good : picked.slice(0, 3);
   const clips = [];
-  for (const c of parsed.clips) {
-    const snapped = snap(c.start, c.end, words, project.duration);
+  const taken = [...existing.map((c) => [c.start, c.end])];
+  for (const c of picked) {
+    if (clips.length >= n) break;
+    let snapped = snap(c.start, c.end, words, project.duration);
     if (!snapped) continue;
+    if (snapped.end - snapped.start > 59) snapped = snap(snapped.start, snapped.start + Math.min(maxD, 59), words, project.duration) || snapped;
+    if (snapped.end - snapped.start > 60) continue;
+    // клипы не должны пересекаться по времени
+    if (taken.some(([a, b]) => snapped.start < b - 0.2 && snapped.end > a + 0.2)) continue;
+    taken.push([snapped.start, snapped.end]);
     const titles = c.titles.map((t) => t.trim()).filter(Boolean).slice(0, 3);
     clips.push({
       id: Math.random().toString(36).slice(2, 10),
@@ -207,8 +304,10 @@ ${transcriptText(words)}
       title: titles[0] || '',
       titleOptions: titles,
       caption: c.caption.trim(),
-      hashtags: c.hashtags.map((h) => h.replace(/^#/, '').trim()).filter(Boolean),
-      score: Math.round(Math.max(1, Math.min(100, c.score))),
+      hashtags: c.hashtags.map((h) => h.replace(/^#/, '').trim()).filter(Boolean).slice(0, 5),
+      score: Math.round(c.avg * 10),
+      scores: c.scores,
+      about: (c.about || '').trim(),
       reason: c.reason,
       keywords: [...new Set(c.keywords.map(norm).filter(Boolean))],
       emojis: c.emojis.filter((e) => norm(e.word) && e.emoji).map((e) => ({ word: norm(e.word), emoji: e.emoji.trim() })),
@@ -217,6 +316,7 @@ ${transcriptText(words)}
       cropY: 0.5,
       zoom: 1,
       showTitle: true,
+      peakRise: L ? Math.round(maxRise(L, snapped.start, Math.min(snapped.end, snapped.start + 2))) : null,
       selected: true,
       cutPauses: true,
       cutLevel: 'normal',
@@ -241,15 +341,15 @@ async function clipAction({ project, words, clip, action, settings, key }) {
       schema: TitlesSchema,
       settings,
       key,
-      user: `${head}\nWrite 3 NEW hook titles for this clip, different from the current one and from each other (different angles: curiosity, conflict, benefit).\n\n${transcriptText(words, clip.start, clip.end)}`,
+      user: `${head}\nWrite 3 NEW hooks for this clip (3–6 words, ALL CAPS, promising what happens next), different from the current one and from each other.\n\n${transcriptText(words, clip.start, clip.end)}`,
     });
     return { titleOptions: r.titles.map((t) => t.trim()).filter(Boolean).slice(0, 3) };
   }
 
   const task =
     action === 'shorten'
-      ? `Shorten this clip to about 30 seconds (25–35 s): keep the strongest self-contained part that still has a hook at the start and a payoff at the end. The new range must lie inside the current clip.`
-      : `Make the opening stronger: move the start to the most gripping phrase near the current start (you may go up to 30 s earlier or 15 s later) so the first 2 seconds hook the viewer. Keep the same ending unless it must change to stay a complete thought.`;
+      ? `Shorten this clip to about 30 seconds (25–35 s): keep the strongest self-contained part that starts at the peak and ends on the punchline or reaction (at most 2 s after the climax). The new range must lie inside the current clip.`
+      : `Make the opening stronger: the clip must start at the peak (a scream, laughter, the strongest line) or at most 1 s before it — no lead-in. You may move the start up to 30 s earlier or 15 s later. Keep the same ending unless it must change to stay a complete moment.`;
   const r = await ask({ system: sys, schema: RangeSchema, settings, key, user: `${head}\n${task}\n\n${transcript}` });
   const s = snap(r.start, r.end, words, project.duration);
   if (!s || s.end - s.start < 3) throw new Error(tr('ИИ предложил слишком короткий отрезок. Попробуйте ещё раз.'));
@@ -299,4 +399,4 @@ async function claudeStatus() {
   }
 }
 
-module.exports = { findClips, clipAction, buildSegments, claudeStatus, norm };
+module.exports = { findClips, clipAction, buildSegments, claudeStatus, norm, loudness };

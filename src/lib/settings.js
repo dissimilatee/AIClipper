@@ -12,9 +12,10 @@ const DEFAULTS = {
   whisperModel: 'ggml-large-v3-turbo-q5_0.bin',
   language: 'auto',
   outputDir: path.join(os.homedir(), 'Movies', 'AIClipper'),
-  clipCount: 8,
+  clipCount: 10,
   minDuration: 20,
-  maxDuration: 60,
+  maxDuration: 45,
+  rulesVersion: 1, // 1 — настройки по «Правилам клипа» (10 клипов, 20–45 с)
   loudnorm: true,
   checkUpdates: true,
   tourDone: false,
@@ -34,6 +35,13 @@ function readRaw() {
 function load() {
   const raw = readRaw();
   const s = { ...DEFAULTS, ...raw };
+  // один раз переводим старые настройки на «Правила клипа»
+  if (!raw.rulesVersion) {
+    s.clipCount = 10;
+    s.minDuration = 20;
+    s.maxDuration = 45;
+    s.rulesVersion = 1;
+  }
   delete s.apiKeyEnc;
   delete s.apiKeyPlain;
   s.hasApiKey = Boolean(getApiKey());
@@ -49,6 +57,7 @@ function save(patch) {
     if (k === 'apiKey') continue;
     if (k in DEFAULTS) next[k] = v;
   }
+  next.rulesVersion = DEFAULTS.rulesVersion;
   if (typeof patch.apiKey === 'string') {
     delete next.apiKeyEnc;
     delete next.apiKeyPlain;

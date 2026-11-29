@@ -34,7 +34,8 @@
     const cam = landscape && faceRatio >= 0.3 ? camGuess(ss) : null;
     if (cam && cam.small && cam.side) return { kind: 'stream', mode: 'stream', faceRatio, twoRatio };
     if (faceRatio >= 0.3) return { kind: 'one', mode: 'track', faceRatio, twoRatio };
-    return { kind: 'none', mode: landscape ? 'blur' : 'crop', faceRatio, twoRatio };
+    // вебки нет: игра на весь кадр 9:16 с лёгким зумом на действие
+    return { kind: 'none', mode: 'crop', faceRatio, twoRatio };
   }
 
   // Траектория «камеры» для режима track: ключевые кадры [t (от начала клипа), cropX, cropY].
@@ -161,8 +162,8 @@
     return { x, y, h, small: h < 0.2, side: x < 0.34 || x > 0.66 || y > 0.62 || y < 0.3 };
   }
 
-  // Режим «Стрим»: подбираем окно вебки вокруг лица (лицо ≈ 40% высоты окна, чуть выше центра).
-  function streamLayout(samples, clip, srcW, srcH, camShare = 0.36) {
+  // Режим «Стрим»: окно вебки вокруг лица — лицо по центру, глаза в верхней трети окна.
+  function streamLayout(samples, clip, srcW, srcH, camShare = 0.4) {
     const g = camGuess(inClip(samples, clip));
     if (!g) return null;
     const a = 1080 / (1920 * camShare); // пропорции полосы вебки
@@ -170,7 +171,7 @@
     const sw = Math.min(srcW, sh * a);
     return {
       camX: +g.x.toFixed(4),
-      camY: +clamp(g.y + (0.07 * sh) / srcH, 0, 1).toFixed(4),
+      camY: +clamp(g.y + (0.14 * sh) / srcH, 0, 1).toFixed(4),
       camZoom: +clamp(srcW / sw, 1, 10).toFixed(3),
     };
   }
@@ -182,10 +183,11 @@
       if (!a.mode) return clip;
       clip.mode = a.mode;
       clip.autoMode = a.mode;
+      if (a.kind === 'none' && srcW / srcH > 1.2 && !(clip.zoom > 1)) clip.zoom = 1.1;
     }
     if (clip.mode === 'track') clip.track = trackPath(samples, clip, srcW, srcH);
     if (clip.mode === 'stream' && (!clip.stream || clip.stream.auto !== false)) {
-      const share = (clip.stream && clip.stream.camShare) || 0.36;
+      const share = (clip.stream && clip.stream.camShare) || 0.4;
       const cam = streamLayout(samples, clip, srcW, srcH, share);
       clip.stream = { ...(clip.stream || {}), ...(cam || {}), camShare: share, auto: true, camFound: Boolean(cam) };
     }

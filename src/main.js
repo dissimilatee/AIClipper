@@ -25,6 +25,9 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      // экспорт рисует субтитры в окне; без этого в свёрнутом/закрытом другими окнами окне Chromium
+      // замедляет страницу, и рендер оверлея растягивается в десятки раз
+      backgroundThrottling: false,
     },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
@@ -291,22 +294,37 @@ handle('ai:findClips', async (dir, opts) => {
   const p = projects.load(dir);
   const words = projects.loadWords(p);
   if (!words) throw new Error(tr('Нет транскрипта'));
-  p.clips = await ai.findClips({ project: p, words, settings: s, key: 'ai:' + dir, ...opts });
+  p.clips = await ai.findClips({ project: p, words, settings: s, key: 'ai:' + dir, peaks: projects.loadPeaks(p), ...opts });
   projects.save(p);
   await projects.frameClips(p, () => {}, 'ai:' + dir);
   return p.clips;
 });
 
-handle('export:clip', async ({ dir, clip, index, frames, key }) => {
+handle('export:clip', async ({ dir, clip, index, frames, key, style }) => {
   const s = settings.load();
   const p = projects.load(dir);
+  if (style) p.style = style; // свежий стиль из редактора (ник, текст кампании)
   const words = projects.loadWords(p) || [];
-  return exporter.exportClip({ project: p, clip, index, frames, settings: s, key, words }, (pct) =>
+  return exporter.exportClip({ project: p, clip, index, frames, settings: s, key, words, peaks: projects.loadPeaks(p) }, (pct) =>
     send('export:progress', { key, clipId: clip.id, pct })
   );
 });
 
 handle('export:cancel', (key) => cancel(key));
+handle('export:dir', (dir, style) => {
+  const p = projects.load(dir);
+  if (style) p.style = style;
+  return exporter.clipsDir(p);
+});
+handle('export:report', (dir, style, md) => {
+  const p = projects.load(dir);
+  if (style) p.style = style;
+  const d = exporter.clipsDir(p);
+  fs.mkdirSync(d, { recursive: true });
+  const f = path.join(d, tr('отчёт') + '.md');
+  fs.writeFileSync(f, md);
+  return f;
+});
 
 handle('shell:show', (p) => shell.showItemInFolder(p));
 handle('shell:open', (p) => shell.openPath(fs.existsSync(p) ? p : path.dirname(p)));

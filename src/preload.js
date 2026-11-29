@@ -36,6 +36,8 @@ contextBridge.exposeInMainWorld('api', {
   ensureFaces: (dir, start, end) => call('faces:ensure', dir, start, end),
   connectClaude: () => call('claude:connect'),
   exportClip: (payload) => call('export:clip', payload),
+  clipsDir: (dir, style) => call('export:dir', dir, style),
+  writeReport: (dir, style, md) => call('export:report', dir, style, md),
   cancelExport: (key) => call('export:cancel', key),
   showInFolder: (p) => call('shell:show', p),
   openPath: (p) => call('shell:open', p),

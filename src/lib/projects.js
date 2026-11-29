@@ -520,7 +520,7 @@ async function frameClips(project, onProgress, key = project.dir) {
   }
   for (const c of todo) {
     Tracking.applyToClip(c, data.samples, project.width, project.height);
-    if (c.mode === 'auto') c.mode = project.width / project.height > 1.2 ? 'blur' : 'crop'; // анализ недоступен
+    if (c.mode === 'auto') c.mode = 'crop'; // анализ недоступен
   }
   save(project);
 }
@@ -567,7 +567,7 @@ async function processProject(dir, settings, emit) {
     emit('transcribe', 100, tr('Распознано слов: {n}', { n: words.length }));
     if (!project.clips.length) {
       emit('ai', 5, tr('ИИ читает транскрипт и ищет лучшие моменты…'));
-      project.clips = await ai.findClips({ project, words, settings, key: project.dir });
+      project.clips = await ai.findClips({ project, words, settings, key: project.dir, peaks: loadPeaks(project) });
       emit('ai', 100, tr('Найдено клипов: {n}', { n: project.clips.length }));
     }
     await frameClips(project, (pct) => emit('faces', pct, tr('Ищу лица и подбираю кадр 9:16…')));

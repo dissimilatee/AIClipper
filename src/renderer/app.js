@@ -411,7 +411,7 @@ function renderClipList() {
       (c, i) => `<div class="clip ${c.id === state.clipId ? 'sel' : ''}" data-id="${c.id}">
       <canvas class="c-thumb" width="108" height="192"></canvas><div class="c-info">
       <div class="c-top"><input type="checkbox" class="c-sel" ${c.selected ? 'checked' : ''} title="${tr('Включить в экспорт')}">
-      <span class="muted small">#${i + 1}</span>${c.score ? `<span class="score ${c.score >= 80 ? 'hi' : ''}">${c.score}</span>` : ''}
+      <span class="muted small">#${i + 1}</span>${c.score ? `<span class="score ${c.score >= 80 ? 'hi' : ''}" title="${esc(tr('Оценка 1–10'))}">${(c.score / 10).toFixed(1)}</span>` : ''}
       ${c.exportedPath ? `<span class="c-done">${tr('✓ экспорт')}</span>` : ''}${c.posted ? `<span class="c-posted">${['yt', 'tt', 'ig'].filter((k) => c.posted[k]).map((k) => ({ yt: 'YT', tt: 'TT', ig: 'IG' })[k]).join(' ')}</span>` : ''}</div>
       <div class="c-title">${esc(c.title || tr('Без названия'))}</div>
       <div class="c-meta"><span class="mono">${fmtTime(c.start, false)}–${fmtTime(c.end, false)}</span><span>${tr('{s} с', { s: Math.round(getTimeline(c).duration) })}</span></div>
@@ -569,7 +569,7 @@ function fillClipForm() {
     const sv = { ...ClipLayout.STREAM_DEFAULTS, ...(c.stream || {}) };
     $('#f-camshare').value = sv.camShare;
     $('#f-camzoom').value = sv.camZoom;
-    $('#f-gamezoom').value = sv.gameZoom;
+    $('#f-gamezoom').value = ClipLayout.compute(state.project.width, state.project.height, c, 0).game.dw / ClipLayout.OUT_W;
     $('#f-stream-swap').textContent = c.splitSwap ? tr('⇅ Вебка сверху') : tr('⇅ Вебка снизу');
   }
   $('#f-pos-reset').disabled = !Number.isFinite(c.capY) && !Number.isFinite(c.titleY);
@@ -578,7 +578,12 @@ function fillClipForm() {
   $('#f-zoom').value = c.zoom ?? 1;
   $('#f-caption').value = c.caption || '';
   $('#f-tags').value = (c.hashtags || []).map((h) => '#' + h).join(' ');
-  $('#f-reason').textContent = c.reason ? tr('ИИ: {reason}', { reason: c.reason }) : '';
+  const sc = c.scores;
+  $('#f-reason').innerHTML = [
+    c.about ? `<b>${esc(tr('О чём:'))}</b> ${esc(c.about)}` : '',
+    c.reason ? `<b>${esc(tr('Почему залетит:'))}</b> ${esc(c.reason)}` : '',
+    sc ? `<b>${esc(tr('Оценка:'))}</b> ${esc(tr('эмоция {a} · без контекста {b} · досмотр {c} · переслать {d}', { a: sc.emotion, b: sc.context, c: sc.watch, d: sc.share }))}` : '',
+  ].filter(Boolean).join('<br>');
   $('#f-exported').innerHTML = c.exportedPath ? `${tr('Экспортирован:')} <a id="lnk-exp">${tr('показать файл')}</a>` : '';
   $('#lnk-exp') && ($('#lnk-exp').onclick = () => api.showInFolder(c.exportedPath));
   fillPublish(c);
@@ -625,7 +630,7 @@ async function reframe(c) {
   }
   const wanted = c.mode;
   ClipTracking.applyToClip(c, p.faces || [], p.width, p.height);
-  if (c.mode === 'auto') c.mode = p.width / p.height > 1.2 ? 'blur' : 'crop';
+  if (c.mode === 'auto') c.mode = 'crop';
   c.wantSplit = wanted === 'split' && c.mode !== 'split';
   if (c.id === state.clipId) fillClipForm();
   scheduleSave();
@@ -786,6 +791,7 @@ const STYLE_FIELDS = [
   ['#s-kind', 'captionStyle'], ['#s-anim', 'animate'], ['#s-kw', 'keywords', 'check'], ['#s-kwcolor', 'keywordColor'],
   ['#s-emoji', 'emojis', 'check'], ['#s-tmode', 'titleMode'], ['#s-tsec', 'titleSeconds', 'num'],
   ['#s-tsize', 'titleSize', 'num'], ['#s-ty', 'titleY', 'num'], ['#s-tcolor', 'titleColor'], ['#s-tbg', 'titleBg'], ['#s-safe', 'safeZones', 'check'],
+  ['#s-tupper', 'titleUpper', 'check'], ['#s-handle', 'handle'], ['#s-campaign', 'campaign'],
 ];
 // Поля, которые меняют только «тонкая настройка» — после правки шаблон считается изменённым.
 const PRESET_KEYS = new Set(Object.keys(R.PRESETS.classic));
@@ -807,7 +813,7 @@ function bindStyleForm() {
   renderPresets();
 }
 
-const PRESET_NAMES = () => ({ classic: tr('Классика'), karaoke: tr('Караоке'), minimal: tr('Минимал'), neon: tr('Неон'), podcast: tr('Подкаст'), pulse: tr('Пульс') });
+const PRESET_NAMES = () => ({ stream: tr('Стрим'), classic: tr('Классика'), karaoke: tr('Караоке'), minimal: tr('Минимал'), neon: tr('Неон'), podcast: tr('Подкаст'), pulse: tr('Пульс') });
 const sampleWords = () => tr('Как заработать первый миллион').split(' ');
 
 // Миниатюра шаблона: те же функции отрисовки, что и в превью/экспорте.
@@ -1213,7 +1219,10 @@ canvas.addEventListener('wheel', (e) => {
   if (c.mode === 'stream') {
     const s0 = { ...ClipLayout.STREAM_DEFAULTS, ...(c.stream || {}) };
     if (streamPart(c, canvasPoint(e).y) === 'cam') patchStream({ camZoom: +Math.max(1, Math.min(10, s0.camZoom * f)).toFixed(3) });
-    else patchStream({ gameZoom: +Math.max(1, Math.min(3, s0.gameZoom * f)).toFixed(3) });
+    else {
+      const cur = ClipLayout.compute(state.project.width, state.project.height, c, 0).game.dw / ClipLayout.OUT_W;
+      patchStream({ gameZoom: +Math.max(1, Math.min(3, cur * f)).toFixed(3) });
+    }
   } else updateClip({ zoom: +Math.max(1, Math.min(3, (c.zoom || 1) * f)).toFixed(3) });
   clearTimeout(canvas._wheelT);
   canvas._wheelT = setTimeout(fillClipForm, 150);
@@ -1337,12 +1346,106 @@ $('#btn-back').onclick = () => {
   show('home');
   refreshHome();
 };
-$('#btn-open-folder').onclick = () => api.openPath(state.project.dir + '/exports').catch(() => api.openPath(state.project.dir));
+$('#btn-open-folder').onclick = async () => {
+  const d = await api.clipsDir(state.project.dir, state.project.style).catch(() => state.project.dir);
+  api.openPath(d).catch(() => api.openPath(state.project.dir));
+};
 
 // ---------- экспорт ----------
 
 // Очередь экспорта: по одному клипу, с прогрессом, оставшимся временем и отменой.
 const exportQueue = { cancelled: false };
+// ---------- проверка перед экспортом: субтитры не на лице ----------
+// Переводим лица из исходника в координаты готового кадра и смотрим, не попадает ли на них строка субтитров.
+function facesInFrame(c) {
+  const p = state.project;
+  const out = [];
+  const ss = (p.faces || []).filter((s) => s.t >= c.start && s.t <= c.end);
+  for (const s of ss) {
+    const L = ClipLayout.compute(p.width, p.height, c, s.t - c.start);
+    for (const f of s.f) {
+      if (f[3] < 0.05) continue;
+      const fx = f[0] * p.width, fy = f[1] * p.height, fw = f[2] * p.width, fh = f[3] * p.height;
+      let r = null;
+      if (L.mode === 'crop') r = [(fx - L.sx) / L.sw, (fy - L.sy) / L.sh, fw / L.sw, fh / L.sh];
+      else if (L.mode === 'stream') {
+        const cm = L.cam;
+        const y0 = L.camY0 / ClipLayout.OUT_H, hh = L.ch / ClipLayout.OUT_H;
+        r = [(fx - cm.sx) / cm.sw, y0 + ((fy - cm.sy) / cm.sh) * hh, fw / cm.sw, (fh / cm.sh) * hh];
+      } else if (L.mode === 'blur') {
+        r = [(L.fx + (fx / p.width) * L.fw) / ClipLayout.OUT_W, (L.fy + (fy / p.height) * L.fh) / ClipLayout.OUT_H, (fw / p.width) * L.fw / ClipLayout.OUT_W, (fh / p.height) * L.fh / ClipLayout.OUT_H];
+      } else if (L.mode === 'split') {
+        for (const [win, y0] of [[L.top, 0], [L.bottom, 0.5]]) {
+          const q = [(fx - win.sx) / win.sw, y0 + ((fy - win.sy) / win.sh) * 0.5, fw / win.sw, (fh / win.sh) * 0.5];
+          if (q[0] + q[2] > 0 && q[0] < 1 && q[1] >= y0 - q[3] / 2 && q[1] + q[3] <= y0 + 0.5 + q[3] / 2) out.push(q);
+        }
+        continue;
+      }
+      // лицо должно быть в кадре (а в «Стриме» — внутри окна вебки)
+      if (!r || r[0] + r[2] < 0.05 || r[0] > 0.95) continue;
+      if (L.mode === 'stream') {
+        const y0 = L.camY0 / ClipLayout.OUT_H, hh = L.ch / ClipLayout.OUT_H;
+        if (r[1] + r[3] / 2 < y0 || r[1] + r[3] / 2 > y0 + hh) continue;
+      } else if (r[1] + r[3] < 0 || r[1] > 1) continue;
+      out.push(r);
+    }
+  }
+  return { boxes: out, samples: ss.length };
+}
+async function captionsOffFace(c) {
+  const p = state.project;
+  const st = style();
+  if (!st.subtitles) return null;
+  try {
+    p.faces = await api.ensureFaces(p.dir, c.start, c.end);
+  } catch {}
+  const { boxes, samples } = facesInFrame(c);
+  if (!samples || !boxes.length) return null;
+  const half = st.fontSize * 0.75; // половина высоты строки в долях кадра
+  const hits = (y) => boxes.filter((b) => y + half > b[1] && y - half < b[1] + b[3]).length / samples;
+  const pos = R.overlayPos(c, st, p);
+  if (hits(pos.capY) < 0.15) return null;
+  // ищем ближайшее свободное место: сначала ниже лица, потом выше
+  let best = null;
+  for (let d = 0.01; d < 0.6 && best == null; d += 0.01) {
+    for (const y of [pos.capY + d, pos.capY - d]) {
+      if (y < 0.12 || y > 0.76) continue;
+      if (hits(y) < 0.05) { best = y; break; }
+    }
+  }
+  if (best == null) return null;
+  c.capY = +best.toFixed(3);
+  return tr('субтитры заходили на лицо — перенёс с {a}% на {b}% высоты', { a: Math.round(pos.capY * 100), b: Math.round(best * 100) });
+}
+
+const exportReport = { rows: [], seconds: 0 };
+function showReport() {
+  const rows = exportReport.rows;
+  if (!rows.length) return;
+  const head = [tr('№'), tr('Файл'), tr('Время в стриме'), tr('Длина'), tr('Оценка'), tr('Хук'), tr('Проверка')];
+  $('#report-table').innerHTML =
+    `<tr>${head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr>` +
+    rows.map((r) => {
+      const notes = [...r.fixed.map((x) => '✓ ' + x), ...r.issues.map((x) => '⚠ ' + x)];
+      return `<tr><td>${r.n}</td><td>${esc(r.file)}</td><td>${esc(r.at)}</td><td>${esc(r.len)}</td><td>${esc(r.score)}</td><td>${esc(r.hook)}</td><td class="${r.issues.length ? 'warn' : 'ok'}">${notes.length ? notes.map(esc).join('<br>') : esc(tr('всё в порядке'))}</td></tr>`;
+    }).join('');
+  $('#report-sum').textContent = tr('Клипов: {n} · заняло {t}', { n: rows.length, t: fmtTime(exportReport.seconds, false) });
+  $('#modal-report').classList.remove('hidden');
+}
+function reportMarkdown() {
+  const rows = exportReport.rows;
+  const head = [tr('№'), tr('Файл'), tr('Время в стриме'), tr('Длина'), tr('Оценка'), tr('Хук'), tr('Проверка')];
+  const md = [`# ${tr('Отчёт')}: ${state.project.name}`, '', `| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`];
+  for (const r of rows) {
+    const notes = [...r.fixed.map((x) => '✓ ' + x), ...r.issues.map((x) => '⚠ ' + x)].join('<br>') || tr('всё в порядке');
+    md.push(`| ${r.n} | ${r.file} | ${r.at} | ${r.len} | ${r.score} | ${r.hook.replace(/\|/g, '/')} | ${notes.replace(/\|/g, '/')} |`);
+  }
+  md.push('', tr('Заняло: {t}', { t: fmtTime(exportReport.seconds, false) }));
+  return md.join('\n');
+}
+$('#report-close').onclick = () => $('#modal-report').classList.add('hidden');
+$('#report-folder').onclick = () => $('#btn-open-folder').onclick();
+
 async function exportClips(clips) {
   if (state.exporting || !clips.length) return;
   state.exporting = true;
@@ -1359,6 +1462,7 @@ async function exportClips(clips) {
   const t0 = performance.now();
   let done = 0;
   let lastPath = null;
+  exportReport.rows = [];
   const bar = $('#export-bar');
   bar.classList.remove('hidden');
   const paint = () => {
@@ -1389,17 +1493,41 @@ async function exportClips(clips) {
       curPct = 0;
       $('#eb-title').textContent = c.title || tr('Без названия');
       paint();
+      const fixed = [];
+      const fix = await captionsOffFace(c);
+      if (fix) {
+        fixed.push(fix);
+        groupsCache.key = '';
+      }
       const frames = await R.renderOverlayFrames(c, p.words, p.style, p);
       if (exportQueue.cancelled) break;
-      const out = await api.exportClip({ dir: p.dir, clip: c, index: p.clips.indexOf(c), frames, key: 'export:' + p.dir });
+      const res = await api.exportClip({ dir: p.dir, clip: c, index: p.clips.indexOf(c), frames, key: 'export:' + p.dir, style: p.style });
+      const out = res.path;
       const cur = p.clips.find((x) => x.id === ids[curIdx]);
       if (cur) cur.exportedPath = out;
       lastPath = out;
+      const issues = [...(res.check?.issues || [])];
+      if (!R.handleText(p.style.handle)) issues.push(tr('не указан ник стримера (вкладка «Стиль» → «Подпись»)'));
+      exportReport.rows.push({
+        n: p.clips.indexOf(c) + 1,
+        file: out.split('/').pop(),
+        at: `${fmtTime(c.start, false)}–${fmtTime(c.end, false)}`,
+        len: `${Math.round(lens[curIdx])} ${tr('с')}`,
+        score: c.score ? (c.score / 10).toFixed(1) : '—',
+        hook: (c.showTitle !== false && c.title) ? (p.style.titleUpper ? c.title.toLocaleUpperCase() : c.title) : '—',
+        fixed,
+        issues,
+      });
       done++;
       doneSec += lens[curIdx];
       scheduleSave();
       renderClipList();
       if (c.id === state.clipId) fillClipForm();
+    }
+    exportReport.seconds = (performance.now() - t0) / 1000;
+    if (exportReport.rows.length) {
+      api.writeReport(p.dir, p.style, reportMarkdown()).catch(() => {});
+      if (!exportQueue.cancelled) showReport();
     }
     if (exportQueue.cancelled) toast(tr('Экспорт остановлен. Готово клипов: {n}', { n: done }), 'err');
     else {
@@ -1445,7 +1573,7 @@ $('#ai-run').onclick = async () => {
   try {
     await api.saveProject(p.dir, { clips: p.clips, style: p.style });
     const minD = Number($('#ai-min').value);
-    const maxD = Number($('#ai-max').value);
+    const maxD = Math.min(59, Number($('#ai-max').value));
     if (!(maxD > minD)) throw new Error(tr('Максимальная длина должна быть больше минимальной'));
     const clips = await api.findClips(p.dir, {
       count: Number($('#ai-count').value),
@@ -1608,9 +1736,9 @@ $('#set-save').onclick = async () => {
     claudeModel: $('#set-model').value,
     whisperModel: selectedWhisper,
     language: $('#set-lang').value,
-    clipCount: Math.max(1, Math.min(30, Number($('#set-count').value) || 8)),
-    minDuration: Math.max(5, Number($('#set-min').value) || 20),
-    maxDuration: Math.max(6, Number($('#set-max').value) || 60),
+    clipCount: Math.max(1, Math.min(30, Number($('#set-count').value) || 10)),
+    minDuration: Math.max(5, Math.min(58, Number($('#set-min').value) || 20)),
+    maxDuration: Math.max(6, Math.min(59, Number($('#set-max').value) || 45)),
     loudnorm: $('#set-loudnorm').checked,
     checkUpdates: $('#set-updates').checked,
     outputDir: $('#set-dir').value,

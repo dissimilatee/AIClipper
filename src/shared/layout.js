@@ -22,14 +22,16 @@
     };
   }
 
-  const STREAM_DEFAULTS = { camShare: 0.36, camX: 0.5, camY: 0.5, camZoom: 4, gameZoom: 1.35, gameX: 0.5, gameY: 0.5 };
+  // «Стиль клипа»: вебка ~40% высоты сверху, игра ~60% снизу на всю полосу (центр действия).
+  // gameZoom: null — игра заполняет свою полосу целиком.
+  const STREAM_DEFAULTS = { camShare: 0.4, camX: 0.5, camY: 0.5, camZoom: 4, gameZoom: null, gameX: 0.5, gameY: 0.5 };
   const clampN = (v, a, b, d) => Math.max(a, Math.min(b, Number.isFinite(v) ? v : d));
 
   // Режим «Стрим»: вебка (окно исходника) на одной полосе кадра, игра — на другой.
   // Игра рисуется шириной OUT_W·gameZoom (1 = видно весь кадр игры), лишнее место заполняет её размытая копия.
   function streamGeom(srcW, srcH, clip) {
     const s = { ...STREAM_DEFAULTS, ...(clip.stream || {}) };
-    const camShare = clampN(s.camShare, 0.2, 0.55, 0.36);
+    const camShare = clampN(s.camShare, 0.2, 0.55, 0.4);
     const ch = even(OUT_H * camShare);
     const gh = OUT_H - ch;
     const camTop = !clip.splitSwap;
@@ -51,7 +53,8 @@
     };
     cam.sx = Math.min(cam.sx, srcW - sw);
     cam.sy = Math.min(cam.sy, srcH - sh);
-    const dw = even(OUT_W * clampN(s.gameZoom, 1, 4, 1.35));
+    const fill = Math.max(1, (gh * srcW) / srcH / OUT_W);
+    const dw = even(OUT_W * (s.gameZoom == null ? fill : clampN(s.gameZoom, 1, 4, fill)));
     const dh = even((dw * srcH) / srcW);
     const dx = Math.round((OUT_W - dw) * clampN(s.gameX, 0, 1, 0.5));
     const dy = Math.round((gh - dh) * clampN(s.gameY, 0, 1, 0.5));

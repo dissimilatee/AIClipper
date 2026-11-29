@@ -227,6 +227,11 @@
             <label class="field">Текст <input id="s-tcolor" type="color" /></label>
             <label class="field">Плашка <input id="s-tbg" type="color" /></label>
           </div>
+          <label class="chk"><input type="checkbox" id="s-tupper" /> Хук ЗАГЛАВНЫМИ</label>
+
+          <h4>Подпись</h4>
+          <label class="field">Ник стримера — мелко внизу всего клипа <input id="s-handle" type="text" placeholder="@nickname" /></label>
+          <label class="field">Текст кампании — для файла «подписи.md» <textarea id="s-campaign" rows="2" placeholder="[текст кампании]"></textarea></label>
 
           <details class="fine">
             <summary>Тонкая настройка</summary>
@@ -258,8 +263,8 @@
               <label class="field">Цвет подсветки <input id="s-hlcolor" type="color" /></label>
               <label class="field">Цвет плашки слова <input id="s-boxcolor" type="color" /></label>
             </div>
-            <label class="field">Размер заголовка <input id="s-tsize" type="range" min="0.025" max="0.06" step="0.001" /></label>
-            <label class="field">Положение заголовка <input id="s-ty" type="range" min="0.08" max="0.9" step="0.005" /></label>
+            <label class="field">Размер заголовка <input id="s-tsize" type="range" min="0.025" max="0.07" step="0.001" /></label>
+            <label class="field">Положение заголовка <input id="s-ty" type="range" min="0.05" max="0.9" step="0.005" /></label>
           </details>
 
           <h4>Превью</h4>
@@ -325,8 +330,8 @@
       </label>
       <div class="grid3">
         <label class="field">Клипов <input id="set-count" type="number" min="1" max="30" /></label>
-        <label class="field">Мин. длина, с <input id="set-min" type="number" min="5" max="600" /></label>
-        <label class="field">Макс. длина, с <input id="set-max" type="number" min="5" max="600" /></label>
+        <label class="field">Мин. длина, с <input id="set-min" type="number" min="5" max="59" /></label>
+        <label class="field">Макс. длина, с <input id="set-max" type="number" min="5" max="59" /></label>
       </div>
       <p class="small muted">Лимиты длины: YouTube Shorts — до 3 мин, Reels — до 3 мин, TikTok — до 10 мин. Лучше всего заходят 20–60 с.</p>
       <label class="chk"><input type="checkbox" id="set-loudnorm" /> Выравнивать громкость (−14 LUFS)</label>
@@ -348,8 +353,8 @@
       <h2>Найти клипы с помощью ИИ</h2>
       <div class="grid3">
         <label class="field">Клипов <input id="ai-count" type="number" min="1" max="30" /></label>
-        <label class="field">Мин. длина, с <input id="ai-min" type="number" min="5" max="600" /></label>
-        <label class="field">Макс. длина, с <input id="ai-max" type="number" min="5" max="600" /></label>
+        <label class="field">Мин. длина, с <input id="ai-min" type="number" min="5" max="59" /></label>
+        <label class="field">Макс. длина, с <input id="ai-max" type="number" min="5" max="59" /></label>
       </div>
       <label class="field">Пожелания (необязательно)
         <textarea id="ai-hint" rows="3" placeholder="Например: только смешные моменты; моменты про деньги; без рекламы спонсора"></textarea>
@@ -367,6 +372,9 @@
     <div class="row gap end"><span id="tour-step" class="small muted"></span><div class="spacer"></div><button id="tour-skip" class="ghost small">Пропустить</button><button id="tour-next" class="primary small">Далее</button></div></div></div>
   <div id="modal-keys" class="modal hidden"><div class="modal-card narrow"><h2>Горячие клавиши</h2><table class="keys" id="keys-table"></table>
     <div class="row gap end"><button id="keys-close" class="ghost">Закрыть</button></div></div></div>
+  <div id="modal-report" class="modal hidden"><div class="modal-card wide"><h2>Отчёт</h2><p id="report-sum" class="small muted"></p>
+    <div class="report-wrap"><table class="report" id="report-table"></table></div>
+    <div class="row gap end"><button id="report-folder" class="ghost">Открыть папку с клипами</button><button id="report-close" class="primary">Закрыть</button></div></div></div>
   <div id="help-tip" class="help-tip hidden"></div>
   <div id="toasts"></div>
   <video id="video" preload="auto" playsinline></video>

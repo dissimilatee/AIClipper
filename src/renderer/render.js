@@ -6,6 +6,12 @@
 
   // Готовые шаблоны субтитров. Применяются поверх текущего стиля (заголовок не трогают).
   const PRESETS = {
+    // «Стиль клипа»: по одному слову, крупно, белый с чёрной обводкой, ключевое слово жёлтым
+    stream: {
+      captionStyle: 'classic', animate: 'pop', font: 'Arial Black', fontWeight: 900, fontSize: 0.068, uppercase: true,
+      wordsPerLine: 1, posY: 0.7, textColor: '#FFFFFF', highlight: false, highlightColor: '#FFFFFF',
+      strokeColor: '#000000', strokeWidth: 0.2, keywordColor: '#FFE14D',
+    },
     classic: {
       captionStyle: 'classic', animate: 'none', font: 'Arial Black', fontWeight: 900, fontSize: 0.046, uppercase: true,
       wordsPerLine: 3, posY: 0.68, textColor: '#FFFFFF', highlight: true, highlightColor: '#FFE14D',
@@ -38,19 +44,23 @@
     },
   };
 
+  // По «Стилю клипа»: хук крупно сверху первые 2 секунды капсом, ник стримера мелко внизу весь клип.
   const DEFAULT_STYLE = {
-    preset: 'classic',
-    ...PRESETS.classic,
+    preset: 'stream',
+    ...PRESETS.stream,
     subtitles: true,
     boxColor: '#7C3AED',
     keywords: true,
-    emojis: true,
-    titleSize: 0.038,
-    titleY: 0.16,
+    emojis: false,
+    titleSize: 0.045,
+    titleY: 0.08,
     titleColor: '#111111',
     titleBg: '#FFFFFF',
     titleMode: 'first', // first | always
-    titleSeconds: 4,
+    titleSeconds: 2,
+    titleUpper: true,
+    handle: '', // ник стримера, рисуется внизу кадра
+    campaign: '', // текст кампании для «подписи.md»
     safeZones: false,
   };
 
@@ -159,7 +169,13 @@
   }
 
   function drawCaption(ctx, W, H, group, activeIdx, style, clip, t) {
-    const px = style.fontSize * H;
+    let px = style.fontSize * H;
+    // длинное слово не должно вылезать за край кадра: уменьшаем шрифт, пока самое длинное слово не влезет
+    {
+      ctx.font = fontStr(style, px * 1.12);
+      const widest = Math.max(...group.words.map((w) => ctx.measureText(style.uppercase ? w.t.toLocaleUpperCase() : w.t).width));
+      if (widest > W * 0.9) px *= (W * 0.9) / widest;
+    }
     const kwSet = new Set(style.keywords ? clip.keywords || [] : []);
     const kind = style.captionStyle || 'classic';
     let tokens = group.words.map((w, i) => ({
@@ -277,13 +293,14 @@
   }
 
   function drawTitle(ctx, W, H, text, style) {
+    if (style.titleUpper) text = String(text).toLocaleUpperCase();
     const px = style.titleSize * H;
     ctx.font = fontStr(style, px, 900);
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
     const tokens = text.split(/\s+/).filter(Boolean).map((t) => ({ text: t }));
     const space = ctx.measureText(' ').width;
-    const lines = wrap(ctx, tokens, W * 0.8, space);
+    const lines = wrap(ctx, tokens, W * 0.88, space);
     const lh = px * 1.32;
     const padX = px * 0.5;
     const padY = px * 0.2;
@@ -306,6 +323,30 @@
     return box;
   }
 
+  // Ник стримера мелко внизу — над зоной кнопок и описания платформ.
+  const handleText = (h) => {
+    const t = String(h || '').trim();
+    return t && !t.startsWith('@') ? '@' + t.replace(/\s+/g, '') : t;
+  };
+  function drawHandle(ctx, W, H, handle) {
+    const text = handleText(handle);
+    if (!text) return null;
+    const px = 0.024 * H;
+    ctx.save();
+    ctx.font = `700 ${Math.round(px)}px "Helvetica Neue", Arial, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.globalAlpha = 0.85;
+    ctx.shadowColor = 'rgba(0,0,0,0.8)';
+    ctx.shadowBlur = px * 0.35;
+    ctx.fillStyle = '#FFFFFF';
+    const y = 0.765 * H;
+    ctx.fillText(text, W / 2, y);
+    const w = ctx.measureText(text).width;
+    ctx.restore();
+    return { x: (W - w) / 2, y: y - px * 0.7, w, h: px * 1.4 };
+  }
+
   // Где стоят субтитры и заголовок у этого клипа (доли высоты кадра).
   // Своё положение клипа (перетащили на превью) важнее; иначе в режимах «два спикера»/«Стрим»
   // субтитры стоят на линии раздела, в остальных — по стилю проекта.
@@ -313,12 +354,8 @@
     let capY = style.posY;
     let titleY = style.titleY;
     if (clip.mode === 'split') capY = 0.5;
-    if (clip.mode === 'stream' && project) {
-      // заголовок — на стыке вебки и игры (не закрывает лицо), субтитры — в игре
-      const L = compute(project.width, project.height, clip, 0);
-      titleY = L.boundary;
-      capY = L.camTop ? L.boundary + (1 - L.boundary) * 0.42 : L.boundary * 0.62;
-    }
+    // «Стрим»: субтитры на стыке вебки и игры — так они никогда не закрывают лицо
+    if (clip.mode === 'stream' && project) capY = compute(project.width, project.height, clip, 0).boundary;
     if (Number.isFinite(clip.capY)) capY = clip.capY;
     if (Number.isFinite(clip.titleY)) titleY = clip.titleY;
     return { capY, titleY };
@@ -328,7 +365,8 @@
   function drawOverlay(ctx, W, H, { clip, groups, style, state, project }) {
     const pos = overlayPos(clip, style, project);
     style = { ...style, posY: pos.capY, titleY: pos.titleY };
-    const boxes = { title: null, caption: null };
+    const boxes = { title: null, caption: null, handle: null };
+    if (style.handle) boxes.handle = drawHandle(ctx, W, H, style.handle);
     if (state.titleOn) boxes.title = drawTitle(ctx, W, H, clip.title, style);
     if (state.gi >= 0 && groups[state.gi]) boxes.caption = drawCaption(ctx, W, H, groups[state.gi], state.wi, style, clip, state.t || 0);
     return boxes;
@@ -456,7 +494,7 @@
       if (last && last.key === key) last.b = b;
       else intervals.push({ a, b, key, st });
     }
-    if (intervals.every((it) => it.st.gi < 0 && !it.st.titleOn)) return [];
+    if (!style.handle && intervals.every((it) => it.st.gi < 0 && !it.st.titleOn)) return [];
 
     const canvas = new OffscreenCanvas(OUT_W, OUT_H);
     const ctx = canvas.getContext('2d');
@@ -484,6 +522,7 @@
     stateAt,
     drawOverlay,
     overlayPos,
+    handleText,
     drawVideo,
     drawSafeZones,
     renderOverlayFrames,
