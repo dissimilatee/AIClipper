@@ -2,6 +2,7 @@
 // Субтитры и заголовок приходят из renderer готовыми прозрачными PNG-кадрами
 // (в Homebrew-сборке ffmpeg нет libass/drawtext), и накладываются через overlay.
 const fs = require('fs');
+const { t: tr } = require('../shared/i18n');
 const os = require('os');
 const path = require('path');
 const { bins, run } = require('./tools');
@@ -89,7 +90,7 @@ function concatGraph(segs, clipStart, hasAudio) {
 
 async function exportClip({ project, clip, index, frames, settings, key, words }, onProgress) {
   const { ffmpeg } = bins();
-  if (!ffmpeg) throw new Error('Не найден ffmpeg. Установите: brew install ffmpeg');
+  if (!ffmpeg) throw new Error(tr('Не найден ffmpeg. Установите: brew install ffmpeg'));
   const exportsDir = path.join(project.dir, 'exports');
   fs.mkdirSync(exportsDir, { recursive: true });
   const base = `${String(index + 1).padStart(2, '0')} ${safeName(clip.title)}`;

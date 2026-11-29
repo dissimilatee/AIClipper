@@ -1,5 +1,6 @@
 // Поиск внешних утилит (ffmpeg, yt-dlp, whisper.cpp) и запуск процессов.
 const { spawn } = require('child_process');
+const { t: tr } = require('../shared/i18n');
 const fs = require('fs');
 const path = require('path');
 
@@ -72,13 +73,13 @@ function run(cmd, args, { key, cwd, env, input, onStdout, onStderr, allowFail } 
       if (key) running.get(key)?.delete(child);
       // ffmpeg перехватывает SIGTERM и выходит с кодом 255 — поэтому смотрим на нашу пометку
       if (child.cancelled || signal === 'SIGTERM' || signal === 'SIGKILL') {
-        const e = new Error('Отменено');
+        const e = new Error(tr('Отменено'));
         e.cancelled = true;
         return reject(e);
       }
       if (code !== 0 && !allowFail) {
         const tail = stderr.trim().split('\n').slice(-8).join('\n');
-        return reject(new Error(`${path.basename(cmd)} завершился с кодом ${code}:\n${tail}`));
+        return reject(new Error(tr('{cmd} завершился с кодом {code}:\n{tail}', { cmd: path.basename(cmd), code, tail })));
       }
       resolve({ stdout, stderr, code });
     });

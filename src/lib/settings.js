@@ -5,6 +5,7 @@ const os = require('os');
 const { app, safeStorage } = require('electron');
 
 const DEFAULTS = {
+  uiLanguage: 'auto', // auto (язык системы) | ru | uk | en
   aiProvider: 'subscription', // subscription (Claude Pro через Claude Code) | api
   aiTextLanguage: 'auto', // auto | ru | uk | en — язык заголовков и описаний от ИИ
   claudeModel: 'claude-opus-5-5',
@@ -34,6 +35,7 @@ function load() {
   delete s.apiKeyEnc;
   delete s.apiKeyPlain;
   s.hasApiKey = Boolean(getApiKey());
+  s.uiLang = resolveUiLang(s.uiLanguage);
   s.apiKeyFromEnv = !raw.apiKeyEnc && !raw.apiKeyPlain && Boolean(process.env.ANTHROPIC_API_KEY);
   return s;
 }
@@ -60,6 +62,14 @@ function save(patch) {
   fs.mkdirSync(path.dirname(file()), { recursive: true });
   fs.writeFileSync(file(), JSON.stringify(next, null, 2));
   return load();
+}
+
+function resolveUiLang(v) {
+  if (v === 'ru' || v === 'uk' || v === 'en') return v;
+  const loc = (app.getLocale() || '').toLowerCase();
+  if (loc.startsWith('uk')) return 'uk';
+  if (loc.startsWith('ru') || loc.startsWith('be') || loc.startsWith('kk')) return 'ru';
+  return 'en';
 }
 
 function getApiKey() {

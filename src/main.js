@@ -1,4 +1,5 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Notification } = require('electron');
+const { t: tr, setLang } = require('./shared/i18n');
 const path = require('path');
 const fs = require('fs');
 const settings = require('./lib/settings');
@@ -86,11 +87,11 @@ handle('deps:install', async () => {
   fs.writeFileSync(
     script,
     `#!/bin/bash
-echo "=== Установка Homebrew (понадобится пароль от Mac) ==="
+echo "=== ${tr('Установка Homebrew (понадобится пароль от Mac)')} ==="
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" || exit 1
 if [ -x /opt/homebrew/bin/brew ]; then eval "$(/opt/homebrew/bin/brew shellenv)"; else eval "$(/usr/local/bin/brew shellenv)"; fi
-echo "=== Установка ${formulas.join(', ')} ==="
-brew install ${formulas.join(' ')} && echo && echo "Готово! Вернитесь в AIClipper и нажмите «Проверить снова»."
+echo "=== ${tr('Установка {list}', { list: formulas.join(', ') })} ==="
+brew install ${formulas.join(' ')} && echo && echo "${tr('Готово! Вернитесь в AIClipper и нажмите «Проверить снова».')}"
 `,
     { mode: 0o755 }
   );
@@ -115,7 +116,7 @@ handle('claude:connect', async () => {
   if (!st.installed) {
     const npm = findBin('npm');
     if (npm) {
-      send('deps:log', 'Устанавливаю Claude Code…\n');
+      send('deps:log', tr('Устанавливаю Claude Code…') + '\n');
       await run(npm, ['install', '-g', '@anthropic-ai/claude-code'], {
         key: 'claude-install',
         onStdout: (s) => send('deps:log', s),
@@ -126,8 +127,8 @@ handle('claude:connect', async () => {
   }
   if (st.loggedIn) return st;
   const body = st.installed
-    ? `echo "=== Вход в Claude ==="\necho "Откроется браузер: войдите аккаунтом с подпиской Claude Pro."\nclaude auth login --claudeai && echo && echo "Готово! Вернитесь в AIClipper."`
-    : `echo "=== Установка Claude Code ==="\ncurl -fsSL https://claude.ai/install.sh | bash || exit 1\necho "=== Вход в Claude ==="\nclaude auth login --claudeai && echo && echo "Готово! Вернитесь в AIClipper."`;
+    ? `echo "=== ${tr('Вход в Claude')} ==="\necho "${tr('Откроется браузер: войдите аккаунтом с подпиской Claude Pro.')}"\nclaude auth login --claudeai && echo && echo "${tr('Готово! Вернитесь в AIClipper.')}"`
+    : `echo "=== ${tr('Установка Claude Code')} ==="\ncurl -fsSL https://claude.ai/install.sh | bash || exit 1\necho "=== ${tr('Вход в Claude')} ==="\nclaude auth login --claudeai && echo && echo "${tr('Готово! Вернитесь в AIClipper.')}"`;
   await shell.openPath(writeCommand('connect-claude.command', body));
   return { ...st, terminal: true };
 });
@@ -147,7 +148,12 @@ handle('faces:ensure', async (dir, start, end) => {
 });
 
 handle('settings:get', () => settings.load());
-handle('settings:set', (patch) => settings.save(patch));
+handle('settings:set', (patch) => {
+  const s = settings.save(patch);
+  setLang(s.uiLang);
+  buildMenu();
+  return s;
+});
 
 handle('models:download', (file) =>
   models.download(file, (p) => send('models:progress', { file, ...p }))
@@ -156,7 +162,7 @@ handle('models:download', (file) =>
 handle('dialog:openVideo', async () => {
   const r = await dialog.showOpenDialog(win, {
     properties: ['openFile'],
-    filters: [{ name: 'Видео', extensions: ['mp4', 'mov', 'mkv', 'webm', 'm4v', 'avi', 'flv', 'ts'] }],
+    filters: [{ name: tr('Видео'), extensions: ['mp4', 'mov', 'mkv', 'webm', 'm4v', 'avi', 'flv', 'ts'] }],
   });
   return r.canceled ? null : r.filePaths[0];
 });
@@ -170,7 +176,7 @@ handle('projects:list', () => projects.listAll(settings.load().outputDir));
 
 handle('project:create', (source) => {
   const s = settings.load();
-  if (!projects.isUrl(source) && !fs.existsSync(source)) throw new Error('Файл не найден: ' + source);
+  if (!projects.isUrl(source) && !fs.existsSync(source)) throw new Error(tr('Файл не найден: {path}', { path: source }));
   return projects.create({ source, outputDir: s.outputDir });
 });
 
@@ -226,10 +232,10 @@ handle('project:process', (dir) => {
   job.promise = (async () => {
     try {
       const p = await projects.processProject(dir, s, emit);
-      notify('Клипы готовы', `${p.name}: найдено клипов — ${p.clips.length}`, dir);
+      notify(tr('Клипы готовы'), tr('{name}: найдено клипов — {n}', { name: p.name, n: p.clips.length }), dir);
       return withWords(p);
     } catch (e) {
-      if (!e.cancelled) notify('Ошибка обработки', `${p0.name}: ${e.message}`, dir);
+      if (!e.cancelled) notify(tr('Ошибка обработки'), `${p0.name}: ${e.message}`, dir);
       throw e;
     } finally {
       jobs.delete(dir);
@@ -265,11 +271,11 @@ handle('project:save', (dir, patch) => {
 handle('project:delete', async (dir) => {
   const r = await dialog.showMessageBox(win, {
     type: 'warning',
-    buttons: ['Переместить в Корзину', 'Отмена'],
+    buttons: [tr('Переместить в Корзину'), tr('Отмена')],
     defaultId: 1,
     cancelId: 1,
-    message: 'Удалить проект?',
-    detail: 'Папка проекта (скачанное видео, транскрипт и экспортированные клипы) будет перемещена в Корзину. Исходный файл с вашего диска не удаляется.',
+    message: tr('Удалить проект?'),
+    detail: tr('Папка проекта (скачанное видео, транскрипт и экспортированные клипы) будет перемещена в Корзину. Исходный файл с вашего диска не удаляется.'),
   });
   if (r.response !== 0) return false;
   await shell.trashItem(dir);
@@ -280,7 +286,7 @@ handle('ai:findClips', async (dir, opts) => {
   const s = settings.load();
   const p = projects.load(dir);
   const words = projects.loadWords(p);
-  if (!words) throw new Error('Нет транскрипта');
+  if (!words) throw new Error(tr('Нет транскрипта'));
   p.clips = await ai.findClips({ project: p, words, settings: s, key: 'ai:' + dir, ...opts });
   projects.save(p);
   await projects.frameClips(p, () => {}, 'ai:' + dir);
@@ -311,15 +317,15 @@ function buildMenu() {
     Menu.buildFromTemplate([
       { role: 'appMenu' },
       {
-        label: 'Правка',
+        label: tr('Правка'),
         submenu: [
-          { label: 'Отменить', accelerator: 'CmdOrCtrl+Z', click: toRenderer('undo') },
-          { label: 'Повторить', accelerator: 'Shift+CmdOrCtrl+Z', click: toRenderer('redo') },
+          { label: tr('Отменить'), accelerator: 'CmdOrCtrl+Z', click: toRenderer('undo') },
+          { label: tr('Повторить'), accelerator: 'Shift+CmdOrCtrl+Z', click: toRenderer('redo') },
           { type: 'separator' },
-          { role: 'cut', label: 'Вырезать' },
-          { role: 'copy', label: 'Скопировать' },
-          { role: 'paste', label: 'Вставить' },
-          { role: 'selectAll', label: 'Выбрать всё' },
+          { role: 'cut', label: tr('Вырезать') },
+          { role: 'copy', label: tr('Скопировать') },
+          { role: 'paste', label: tr('Вставить') },
+          { role: 'selectAll', label: tr('Выбрать всё') },
         ],
       },
       { role: 'viewMenu' },
@@ -329,6 +335,7 @@ function buildMenu() {
 }
 
 app.whenReady().then(() => {
+  setLang(settings.load().uiLang);
   buildMenu();
   createWindow();
   app.on('activate', () => BrowserWindow.getAllWindows().length === 0 && createWindow());

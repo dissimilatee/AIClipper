@@ -2,6 +2,7 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const R = ClipRender;
+const tr = I18n.t;
 
 const state = {
   settings: null,
@@ -24,7 +25,7 @@ function fmtDur(t) {
   const h = Math.floor(t / 3600);
   const m = Math.floor((t % 3600) / 60);
   const s = Math.floor(t % 60);
-  return h ? `${h} ч ${m} мин` : m ? `${m} мин ${s} с` : `${s} с`;
+  return h ? tr('{h} ч {m} мин', { h, m }) : m ? tr('{m} мин {s} с', { m, s }) : tr('{s} с', { s });
 }
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -143,18 +144,18 @@ async function refreshHome() {
   const list = await api.listProjects();
   const el = $('#project-list');
   if (!list.length) {
-    el.innerHTML = '<div class="muted small">Пока нет проектов. Добавьте первое видео.</div>';
+    el.innerHTML = `<div class="muted small">${tr('Пока нет проектов. Добавьте первое видео.')}</div>`;
     return;
   }
-  const label = { ready: 'готово', error: 'ошибка', processing: 'не завершён', new: 'новый' };
+  const label = { ready: tr('готово'), error: tr('ошибка'), processing: tr('не завершён'), new: tr('новый') };
   for (const j of await api.listJobs()) jobs[j.dir] = { ...(jobs[j.dir] || {}), overall: j.overall };
   el.innerHTML = list
     .map(
       (p) => `<div class="proj" data-dir="${esc(p.dir)}">
         <div class="p-main"><div class="p-name">${esc(p.name)}</div>
-        <div class="p-meta">${fmtDur(p.duration)}${p.clips ? ` · клипов: ${p.clips}` : ''} · ${new Date(p.updatedAt).toLocaleString('ru')}</div></div>
-        <span class="badge ${jobs[p.dir] ? 'processing' : p.status}">${jobs[p.dir] ? `обработка ${Math.round(jobs[p.dir].overall || 0)}%` : label[p.status] || p.status}</span>
-        <button class="ghost tiny del" title="Удалить проект">✕</button></div>`
+        <div class="p-meta">${fmtDur(p.duration)}${p.clips ? ' · ' + tr('клипов: {n}', { n: p.clips }) : ''} · ${new Date(p.updatedAt).toLocaleString(I18n.getLang())}</div></div>
+        <span class="badge ${jobs[p.dir] ? 'processing' : p.status}">${jobs[p.dir] ? tr('обработка {p}%', { p: Math.round(jobs[p.dir].overall || 0) }) : label[p.status] || p.status}</span>
+        <button class="ghost tiny del" title="${tr('Удалить проект')}">✕</button></div>`
     )
     .join('');
   $$('.proj', el).forEach((row) => {
@@ -179,20 +180,20 @@ function renderDeps() {
   if (!d.ytdlp) missing.push('yt-dlp');
   if (!d.whisper) missing.push('whisper-cpp');
   if (missing.length) {
-    out.push(`<div class="warn-box">Для работы нужны бесплатные утилиты: <b>${missing.join(', ')}</b>.
-      ${d.brew ? '' : '<br>Сначала установится Homebrew: откроется Терминал, там нужно будет ввести пароль от Mac.'}
-      <div class="row gap"><button class="small primary" id="deps-install">Установить автоматически</button>
-      <button class="small" id="deps-recheck">Проверить снова</button></div>
+    out.push(`<div class="warn-box">${tr('Для работы нужны бесплатные утилиты: <b>{list}</b>.', { list: missing.join(', ') })}
+      ${d.brew ? '' : '<br>' + tr('Сначала установится Homebrew: откроется Терминал, там нужно будет ввести пароль от Mac.')}
+      <div class="row gap"><button class="small primary" id="deps-install">${tr('Установить автоматически')}</button>
+      <button class="small" id="deps-recheck">${tr('Проверить снова')}</button></div>
       <pre id="deps-log" class="deps-log hidden"></pre></div>`);
   }
   if (!d.models.some((m) => m.path)) {
-    out.push(`<div class="warn-box">Не скачана модель распознавания речи Whisper.<br><button class="small" data-open-settings>Открыть настройки</button></div>`);
+    out.push(`<div class="warn-box">${tr('Не скачана модель распознавания речи Whisper.')}<br><button class="small" data-open-settings>${tr('Открыть настройки')}</button></div>`);
   }
   if (s.aiProvider === 'api' && !s.hasApiKey) {
-    out.push(`<div class="warn-box">Не задан API-ключ Anthropic — без него ИИ не сможет искать моменты.<br><button class="small" data-open-settings>Указать ключ</button></div>`);
+    out.push(`<div class="warn-box">${tr('Не задан API-ключ Anthropic — без него ИИ не сможет искать моменты.')}<br><button class="small" data-open-settings>${tr('Указать ключ')}</button></div>`);
   }
   if (s.aiProvider !== 'api' && state.claude && !state.claude.loggedIn) {
-    out.push(`<div class="warn-box">Claude не подключён — без него ИИ не сможет искать моменты. Используется ваша подписка Claude Pro, отдельно платить не нужно.<br><button class="small primary" data-open-settings>Подключить Claude</button></div>`);
+    out.push(`<div class="warn-box">${tr('Claude не подключён — без него ИИ не сможет искать моменты. Используется ваша подписка Claude Pro, отдельно платить не нужно.')}<br><button class="small primary" data-open-settings>${tr('Подключить Claude')}</button></div>`);
   }
   $('#deps-warn').innerHTML = out.join('');
   $('#deps-recheck') && ($('#deps-recheck').onclick = refreshHome);
@@ -204,7 +205,7 @@ async function installDeps() {
   const btn = $('#deps-install');
   const log = $('#deps-log');
   btn.disabled = true;
-  btn.textContent = 'Устанавливаю… (несколько минут)';
+  btn.textContent = tr('Устанавливаю… (несколько минут)');
   log.classList.remove('hidden');
   log.textContent = '';
   const off = api.onDepsLog((s) => {
@@ -214,16 +215,16 @@ async function installDeps() {
   try {
     const r = await api.installDeps();
     if (r.terminal) {
-      toast('Открыт Терминал с установкой. Когда там появится «Готово!», нажмите «Проверить снова».', 'ok');
-      btn.textContent = 'Установка идёт в Терминале';
+      toast(tr('Открыт Терминал с установкой. Когда там появится «Готово!», нажмите «Проверить снова».'), 'ok');
+      btn.textContent = tr('Установка идёт в Терминале');
     } else {
-      toast('Утилиты установлены', 'ok');
+      toast(tr('Утилиты установлены'), 'ok');
       refreshHome();
     }
   } catch (e) {
-    toast('Не удалось установить:\n' + e.message, 'err');
+    toast(tr('Не удалось установить:\n{msg}', { msg: e.message }), 'err');
     btn.disabled = false;
-    btn.textContent = 'Установить автоматически';
+    btn.textContent = tr('Установить автоматически');
   } finally {
     off();
   }
@@ -244,7 +245,7 @@ $('#btn-open').onclick = async () => {
 };
 $('#btn-url').onclick = () => {
   const v = $('#url-input').value.trim();
-  if (!/^https?:\/\//i.test(v)) return toast('Вставьте ссылку, начинающуюся с https://', 'err');
+  if (!/^https?:\/\//i.test(v)) return toast(tr('Вставьте ссылку, начинающуюся с https://'), 'err');
   $('#url-input').value = '';
   startSource(v);
 };
@@ -271,7 +272,7 @@ api.onProgress(({ dir, stage, pct, message, overall, eta, text }) => {
   if (text) job.text = (job.text + ' ' + text).slice(-600);
   // строка проекта в списке
   const row = $(`.proj[data-dir="${CSS.escape(dir)}"] .badge`);
-  if (row) row.textContent = `обработка ${Math.round(overall || 0)}%`;
+  if (row) row.textContent = tr('обработка {p}%', { p: Math.round(overall || 0) });
   if (dir !== procDir) return;
   const idx = STAGES.indexOf(stage);
   $$('#stages li').forEach((li, i) => {
@@ -287,7 +288,7 @@ api.onProgress(({ dir, stage, pct, message, overall, eta, text }) => {
   }
   if (message) $('.st-msg', li).textContent = message;
   $('#proc-bar').style.width = (overall || 0) + '%';
-  $('#proc-eta').textContent = `${Math.round(overall || 0)}%` + (eta ? ` · осталось ~${fmtTime(eta, false)}` : '');
+  $('#proc-eta').textContent = `${Math.round(overall || 0)}%` + (eta ? tr(' · осталось ~{t}', { t: fmtTime(eta, false) }) : '');
   if (job.text) {
     $('#proc-live').classList.remove('hidden');
     $('#proc-text').textContent = job.text.trim();
@@ -299,7 +300,7 @@ api.onOpenProject((dir) => openProject(dir));
 async function runProcessing(dir, name) {
   procDir = dir;
   show('process');
-  $('#proc-title').textContent = name || 'Обработка';
+  $('#proc-title').textContent = name || tr('Обработка');
   $$('#stages li').forEach((li) => { li.className = ''; $('.bar i', li).style.width = '0'; $('.st-msg', li).textContent = ''; });
   $('#stages li[data-stage="download"]').classList.toggle('hidden', true);
   $('#proc-error').classList.add('hidden');
@@ -316,7 +317,7 @@ async function runProcessing(dir, name) {
     if (procDir !== dir || !$('#screen-process').classList.contains('active')) {
       // пользователь ушёл с экрана обработки — сообщаем и предлагаем открыть
       if ($('#screen-home').classList.contains('active')) refreshHome();
-      toast(`Готово: «${p.name}», клипов — ${p.clips.length}`, 'ok', { label: 'Открыть', fn: () => openProject(dir) });
+      toast(tr('Готово: «{name}», клипов — {n}', { name: p.name, n: p.clips.length }), 'ok', { label: tr('Открыть'), fn: () => openProject(dir) });
       return;
     }
     openEditor(p);
@@ -324,10 +325,10 @@ async function runProcessing(dir, name) {
     delete jobs[dir];
     if ($('#screen-home').classList.contains('active')) refreshHome();
     if (procDir !== dir || !$('#screen-process').classList.contains('active')) {
-      if (!e.cancelled) toast(`Ошибка обработки «${name}»:\n${e.message}`, 'err');
+      if (!e.cancelled) toast(tr('Ошибка обработки «{name}»:\n{msg}', { name, msg: e.message }), 'err');
       return;
     }
-    $('#proc-error').textContent = e.cancelled ? 'Обработка отменена.' : e.message;
+    $('#proc-error').textContent = e.cancelled ? tr('Обработка отменена.') : e.message;
     $('#proc-error').classList.remove('hidden');
     $('#btn-proc-retry').classList.remove('hidden');
     $('#btn-proc-home').classList.remove('hidden');
@@ -339,7 +340,7 @@ $('#btn-proc-bg').onclick = () => {
   procDir = null;
   show('home');
   refreshHome();
-  toast('Обработка продолжается в фоне. Когда закончится — придёт уведомление.', 'ok');
+  toast(tr('Обработка продолжается в фоне. Когда закончится — придёт уведомление.'), 'ok');
 };
 $('#btn-proc-cancel').onclick = () => procDir && api.cancelProject(procDir);
 $('#btn-proc-retry').onclick = async () => {
@@ -401,18 +402,18 @@ function renderClipList() {
   const el = $('#clip-list');
   const clips = state.project.clips;
   if (!clips.length) {
-    el.innerHTML = '<div class="empty-list">Клипов нет.<br>Нажмите «Найти клипы ИИ» или «Клип вручную».</div>';
+    el.innerHTML = `<div class="empty-list">${tr('Клипов нет.<br>Нажмите «Найти клипы ИИ» или «Клип вручную».')}</div>`;
     return;
   }
   el.innerHTML = clips
     .map(
       (c, i) => `<div class="clip ${c.id === state.clipId ? 'sel' : ''}" data-id="${c.id}">
       <canvas class="c-thumb" width="108" height="192"></canvas><div class="c-info">
-      <div class="c-top"><input type="checkbox" class="c-sel" ${c.selected ? 'checked' : ''} title="Включить в экспорт">
+      <div class="c-top"><input type="checkbox" class="c-sel" ${c.selected ? 'checked' : ''} title="${tr('Включить в экспорт')}">
       <span class="muted small">#${i + 1}</span>${c.score ? `<span class="score ${c.score >= 80 ? 'hi' : ''}">${c.score}</span>` : ''}
-      ${c.exportedPath ? '<span class="c-done">✓ экспорт</span>' : ''}</div>
-      <div class="c-title">${esc(c.title || 'Без названия')}</div>
-      <div class="c-meta"><span class="mono">${fmtTime(c.start, false)}–${fmtTime(c.end, false)}</span><span>${Math.round(getTimeline(c).duration)} с</span></div>
+      ${c.exportedPath ? `<span class="c-done">${tr('✓ экспорт')}</span>` : ''}</div>
+      <div class="c-title">${esc(c.title || tr('Без названия'))}</div>
+      <div class="c-meta"><span class="mono">${fmtTime(c.start, false)}–${fmtTime(c.end, false)}</span><span>${tr('{s} с', { s: Math.round(getTimeline(c).duration) })}</span></div>
       <div class="c-prog hidden"><i></i></div></div></div>`
     )
     .join('');
@@ -517,7 +518,7 @@ function stopThumbPreview(row, c) {
 
 function updateExportButton() {
   const n = state.project.clips.filter((c) => c.selected).length;
-  $('#btn-export-all').textContent = `Экспорт выбранных (${n})`;
+  $('#btn-export-all').textContent = tr('Экспорт выбранных ({n})', { n });
   $('#btn-export-all').disabled = !n || state.exporting;
 }
 
@@ -548,8 +549,8 @@ function fillClipForm() {
   const tl = getTimeline(c);
   const raw = c.end - c.start;
   $('#f-duration').textContent = c.cutPauses && tl.duration < raw - 0.05
-    ? `Длительность: ${raw.toFixed(1)} с → после вырезания пауз ${tl.duration.toFixed(1)} с`
-    : `Длительность: ${raw.toFixed(1)} с`;
+    ? tr('Длительность: {a} с → после вырезания пауз {b} с', { a: raw.toFixed(1), b: tl.duration.toFixed(1) })
+    : tr('Длительность: {a} с', { a: raw.toFixed(1) });
   $('#f-cut').checked = Boolean(c.cutPauses);
   $('#f-fillers').checked = c.cutFillers !== false;
   $$('#f-cutlevel button').forEach((b) => b.classList.toggle('on', b.dataset.v === (c.cutLevel || 'normal')));
@@ -567,8 +568,8 @@ function fillClipForm() {
   $('#f-zoom').value = c.zoom ?? 1;
   $('#f-caption').value = c.caption || '';
   $('#f-tags').value = (c.hashtags || []).map((h) => '#' + h).join(' ');
-  $('#f-reason').textContent = c.reason ? `ИИ: ${c.reason}` : '';
-  $('#f-exported').innerHTML = c.exportedPath ? `Экспортирован: <a id="lnk-exp">показать файл</a>` : '';
+  $('#f-reason').textContent = c.reason ? tr('ИИ: {reason}', { reason: c.reason }) : '';
+  $('#f-exported').innerHTML = c.exportedPath ? `${tr('Экспортирован:')} <a id="lnk-exp">${tr('показать файл')}</a>` : '';
   $('#lnk-exp') && ($('#lnk-exp').onclick = () => api.showInFolder(c.exportedPath));
 }
 
@@ -587,12 +588,12 @@ function updateClip(patch, { list = false, form = false } = {}) {
 // ---------- кадрирование по лицам ----------
 
 function modeNote(c) {
-  if (c.mode === 'auto') return 'Подбираю кадр…';
+  if (c.mode === 'auto') return tr('Подбираю кадр…');
   const p = state.project;
   const a = ClipTracking.analyze(p.faces || [], c, p.width, p.height);
-  if (c.mode === 'track' && a.kind === 'none') return 'Лиц в этом отрезке не найдено — кадр стоит по центру. Попробуйте «Размытый фон».';
-  if (c.mode === 'track' && c.wantSplit) return 'Двух собеседников рядом не найдено — включено слежение за лицом.';
-  if (c.autoMode && c.mode === c.autoMode) return 'Выбрано автоматически.';
+  if (c.mode === 'track' && a.kind === 'none') return tr('Лиц в этом отрезке не найдено — кадр стоит по центру. Попробуйте «Размытый фон».');
+  if (c.mode === 'track' && c.wantSplit) return tr('Двух собеседников рядом не найдено — включено слежение за лицом.');
+  if (c.autoMode && c.mode === c.autoMode) return tr('Выбрано автоматически.');
   return '';
 }
 
@@ -607,7 +608,7 @@ async function reframe(c) {
   try {
     p.faces = await api.ensureFaces(p.dir, c.start, c.end);
   } catch (e) {
-    toast('Не удалось проанализировать лица: ' + e.message, 'err');
+    toast(tr('Не удалось проанализировать лица: {msg}', { msg: e.message }), 'err');
   }
   const wanted = c.mode;
   ClipTracking.applyToClip(c, p.faces || [], p.width, p.height);
@@ -631,7 +632,7 @@ function setBounds(start, end) {
 $('#f-title').oninput = (e) => {
   updateClip({ title: e.target.value });
   const row = $(`.clip[data-id="${state.clipId}"] .c-title`);
-  if (row) row.textContent = e.target.value || 'Без названия';
+  if (row) row.textContent = e.target.value || tr('Без названия');
 };
 $('#f-show-title').onchange = (e) => updateClip({ showTitle: e.target.checked });
 
@@ -661,10 +662,10 @@ $$('.ai-row button').forEach((b) => (b.onclick = async () => {
     if (action === 'titles') {
       const opts = r.titleOptions;
       updateClip({ titleOptions: opts, title: opts[0] || c.title }, { form: true, list: true });
-      toast('Готово: 3 новых варианта заголовка', 'ok');
+      toast(tr('Готово: 3 новых варианта заголовка'), 'ok');
     } else {
       setBounds(r.start, r.end);
-      toast(r.note || 'Границы клипа обновлены', 'ok');
+      toast(r.note || tr('Границы клипа обновлены'), 'ok');
     }
   } catch (e) {
     toast(e.message, 'err');
@@ -713,7 +714,7 @@ $('#btn-add-clip').onclick = () => {
     id: Math.random().toString(36).slice(2, 10),
     start: Math.round(t * 100) / 100,
     end: Math.round(Math.min(p.duration, t + 30) * 100) / 100,
-    title: 'Новый клип', caption: '', hashtags: [], score: 0, reason: '',
+    title: tr('Новый клип'), caption: '', hashtags: [], score: 0, reason: '',
     mode: 'auto', cropX: 0.5, cropY: 0.5, zoom: 1, showTitle: true, selected: true,
     cutPauses: true, cutLevel: 'normal',
   };
@@ -760,8 +761,8 @@ function bindStyleForm() {
   renderPresets();
 }
 
-const PRESET_NAMES = { classic: 'Классика', karaoke: 'Караоке', minimal: 'Минимал', neon: 'Неон', podcast: 'Подкаст', pulse: 'Пульс' };
-const SAMPLE = ['Как', 'заработать', 'первый', 'миллион'];
+const PRESET_NAMES = () => ({ classic: tr('Классика'), karaoke: tr('Караоке'), minimal: tr('Минимал'), neon: tr('Неон'), podcast: tr('Подкаст'), pulse: tr('Пульс') });
+const sampleWords = () => tr('Как заработать первый миллион').split(' ');
 
 // Миниатюра шаблона: те же функции отрисовки, что и в превью/экспорте.
 // Рисуем обычный кадр 9:16 и показываем его середину.
@@ -778,9 +779,11 @@ function presetThumb(canvasEl, preset) {
   f.fillStyle = g;
   f.fillRect(0, 0, W, H);
   const st = { ...style(), ...preset, posY: 0.55, emojis: true, keywords: true };
-  const words = SAMPLE.map((t, i) => ({ t, s: i * 0.3, e: i * 0.3 + 0.28 }));
+  const sample = sampleWords();
+  const words = sample.map((t, i) => ({ t, s: i * 0.3, e: i * 0.3 + 0.28 }));
+  const kw = R.normWord(sample[sample.length - 1]);
   const groups = R.captionGroups(words, { ...st, wordsPerLine: 4 });
-  const clip = { keywords: ['миллион'], emojis: [{ word: 'миллион', emoji: '💰' }], mode: 'crop' };
+  const clip = { keywords: [kw], emojis: [{ word: kw, emoji: '💰' }], mode: 'crop' };
   R.drawOverlay(f, W, H, { clip, groups, style: st, state: { gi: 0, wi: 3, titleOn: false, t: 9 } });
   canvasEl.width = 270;
   canvasEl.height = 300;
@@ -794,7 +797,7 @@ async function renderPresets() {
   for (const [key, preset] of Object.entries(R.PRESETS)) {
     const b = document.createElement('button');
     b.className = 'preset' + (st.preset === key ? ' on' : '');
-    b.innerHTML = `<canvas></canvas><span>${PRESET_NAMES[key]}</span>`;
+    b.innerHTML = `<canvas></canvas><span>${PRESET_NAMES()[key]}</span>`;
     presetThumb($('canvas', b), preset);
     b.onclick = () => applyPreset({ ...preset, preset: key });
     el.appendChild(b);
@@ -805,7 +808,7 @@ async function renderPresets() {
   mine.forEach((item, i) => {
     const b = document.createElement('button');
     b.className = 'preset' + (st.preset === 'my:' + item.name ? ' on' : '');
-    b.innerHTML = `<canvas></canvas><span>${esc(item.name)}</span><button class="del" title="Удалить шаблон">✕</button>`;
+    b.innerHTML = `<canvas></canvas><span>${esc(item.name)}</span><button class="del" title="${tr('Удалить шаблон')}">✕</button>`;
     presetThumb($('canvas', b), item.style);
     b.onclick = (e) => {
       if (e.target.closest('.del')) return;
@@ -829,7 +832,7 @@ function applyPreset(values) {
 
 $('#s-preset-save').onclick = async () => {
   const name = $('#s-preset-name').value.trim();
-  if (!name) return toast('Введите название шаблона', 'err');
+  if (!name) return toast(tr('Введите название шаблона'), 'err');
   const st = style();
   const picked = {};
   for (const k of [...PRESET_KEYS, 'boxColor', 'keywords', 'emojis', 'titleColor', 'titleBg', 'titleSize']) picked[k] = st[k];
@@ -839,7 +842,7 @@ $('#s-preset-save').onclick = async () => {
   $('#s-preset-name').value = '';
   renderPresets();
   scheduleSave();
-  toast('Шаблон сохранён', 'ok');
+  toast(tr('Шаблон сохранён'), 'ok');
 };
 
 // ---------- транскрипт ----------
@@ -856,7 +859,7 @@ function renderTranscript() {
     const kw = (c.keywords || []).includes(R.normWord(w.t));
     html.push(`<span data-i="${i}" class="${tl.cut.has(i) ? 'cut' : ''}${kw ? ' kw' : ''}">${esc(w.t)}</span>`);
   });
-  el.innerHTML = html.join(' ') || '<span class="muted">В этом отрезке нет речи</span>';
+  el.innerHTML = html.join(' ') || `<span class="muted">${tr('В этом отрезке нет речи')}</span>`;
 }
 $('#transcript').addEventListener('click', (e) => {
   const sp = e.target.closest('span[data-i]');
@@ -924,7 +927,7 @@ function togglePlay() {
 video.addEventListener('play', () => ($('#btn-play').textContent = '❚❚'));
 video.addEventListener('pause', () => ($('#btn-play').textContent = '▶︎'));
 video.addEventListener('error', () => {
-  if (state.project) toast('Не удаётся воспроизвести исходник в превью (кодек не поддерживается). Экспорт при этом работает.', 'err');
+  if (state.project) toast(tr('Не удаётся воспроизвести исходник в превью (кодек не поддерживается). Экспорт при этом работает.'), 'err');
 });
 
 function tlWindow(c) {
@@ -1180,9 +1183,9 @@ async function exportClips(clips) {
     let eta = '';
     if (processed > 1 && el > 2) {
       const left = Math.max(0, ((total - processed) * el) / processed);
-      eta = ` · осталось ~${fmtTime(left, false)}`;
+      eta = tr(' · осталось ~{t}', { t: fmtTime(left, false) });
     }
-    $('#eb-meta').textContent = `Клип ${Math.min(curIdx + 1, clips.length)} из ${clips.length} · ${Math.round(pct)}%${eta}`;
+    $('#eb-meta').textContent = tr('Клип {i} из {n} · {p}%{eta}', { i: Math.min(curIdx + 1, clips.length), n: clips.length, p: Math.round(pct), eta });
     api.setExportProgress(pct);
   };
   const off = api.onExportProgress(({ clipId, pct }) => {
@@ -1198,7 +1201,7 @@ async function exportClips(clips) {
       const c = p.clips.find((x) => x.id === ids[curIdx]);
       if (!c) continue;
       curPct = 0;
-      $('#eb-title').textContent = c.title || 'Без названия';
+      $('#eb-title').textContent = c.title || tr('Без названия');
       paint();
       const frames = await R.renderOverlayFrames(c, p.words, p.style);
       if (exportQueue.cancelled) break;
@@ -1212,13 +1215,13 @@ async function exportClips(clips) {
       renderClipList();
       if (c.id === state.clipId) fillClipForm();
     }
-    if (exportQueue.cancelled) toast(`Экспорт остановлен. Готово клипов: ${done}`, 'err');
+    if (exportQueue.cancelled) toast(tr('Экспорт остановлен. Готово клипов: {n}', { n: done }), 'err');
     else {
-      toast(`Готово: экспортировано клипов — ${done}`, 'ok', { label: 'Показать в Finder', fn: () => api.showInFolder(lastPath) });
-      api.notify({ title: 'Экспорт готов', body: `${p.name}: клипов — ${done}`, dir: p.dir });
+      toast(tr('Готово: экспортировано клипов — {n}', { n: done }), 'ok', { label: tr('Показать в Finder'), fn: () => api.showInFolder(lastPath) });
+      api.notify({ title: tr('Экспорт готов'), body: tr('{name}: клипов — {n}', { name: p.name, n: done }), dir: p.dir });
     }
   } catch (e) {
-    toast(e.cancelled ? `Экспорт остановлен. Готово клипов: ${done}` : 'Ошибка экспорта:\n' + e.message, 'err');
+    toast(e.cancelled ? tr('Экспорт остановлен. Готово клипов: {n}', { n: done }) : tr('Ошибка экспорта:\n{msg}', { msg: e.message }), 'err');
   } finally {
     off();
     api.setExportProgress(null);
@@ -1251,13 +1254,13 @@ $('#ai-cancel').onclick = () => $('#modal-ai').classList.add('hidden');
 $('#ai-run').onclick = async () => {
   const p = state.project;
   $('#ai-run').disabled = true;
-  $('#ai-status').textContent = 'ИИ читает транскрипт… обычно это занимает 30–90 секунд.';
+  $('#ai-status').textContent = tr('ИИ читает транскрипт… обычно это занимает 30–90 секунд.');
   clearTimeout(saveTimer);
   try {
     await api.saveProject(p.dir, { clips: p.clips, style: p.style });
     const minD = Number($('#ai-min').value);
     const maxD = Number($('#ai-max').value);
-    if (!(maxD > minD)) throw new Error('Максимальная длина должна быть больше минимальной');
+    if (!(maxD > minD)) throw new Error(tr('Максимальная длина должна быть больше минимальной'));
     const clips = await api.findClips(p.dir, {
       count: Number($('#ai-count').value),
       minDuration: minD,
@@ -1271,7 +1274,7 @@ $('#ai-run').onclick = async () => {
     renderClipList();
     selectClip(fresh?.id || clips[0]?.id || null);
     $('#modal-ai').classList.add('hidden');
-    toast(`Найдено новых клипов: ${clips.filter((c) => !before.has(c.id)).length}`, 'ok');
+    toast(tr('Найдено новых клипов: {n}', { n: clips.filter((c) => !before.has(c.id)).length }), 'ok');
   } catch (e) {
     $('#ai-status').textContent = e.message;
     $('#ai-run').disabled = false;
@@ -1297,20 +1300,20 @@ async function refreshClaudeStatus() {
   state.claude = st;
   const btn = $('#set-sub-connect');
   if (st.loggedIn) {
-    const plan = st.plan ? `Claude ${st.plan.charAt(0).toUpperCase() + st.plan.slice(1)}` : 'аккаунт Claude';
+    const plan = st.plan ? `Claude ${st.plan.charAt(0).toUpperCase() + st.plan.slice(1)}` : tr('аккаунт Claude');
     const viaApi = st.authMethod && st.authMethod !== 'claude.ai';
     el.innerHTML = viaApi
-      ? `<span class="err-text">⚠︎ Claude Code вошёл через API-аккаунт (оплата за токены), а не по подписке.</span> Нажмите «Переподключить» и войдите аккаунтом с подпиской.`
-      : `<span class="ok-text">✓ Подключено:</span> ${esc(plan)}${st.email ? ' · ' + esc(st.email) : ''}`;
-    btn.textContent = 'Переподключить';
+      ? `<span class="err-text">${tr('⚠︎ Claude Code вошёл через API-аккаунт (оплата за токены), а не по подписке.')}</span> ${tr('Нажмите «Переподключить» и войдите аккаунтом с подпиской.')}`
+      : `<span class="ok-text">${tr('✓ Подключено:')}</span> ${esc(plan)}${st.email ? ' · ' + esc(st.email) : ''}`;
+    btn.textContent = tr('Переподключить');
     btn.classList.remove('primary');
     clearInterval(claudePoll);
     claudePoll = null;
   } else {
     el.innerHTML = st.installed
-      ? '<span class="err-text">Не подключено.</span> Нажмите кнопку — откроется вход в Claude в браузере.'
-      : '<span class="err-text">Не подключено.</span> Нажмите кнопку — установится Claude Code и откроется вход.';
-    btn.textContent = 'Подключить Claude';
+      ? `<span class="err-text">${tr('Не подключено.')}</span> ${tr('Нажмите кнопку — откроется вход в Claude в браузере.')}`
+      : `<span class="err-text">${tr('Не подключено.')}</span> ${tr('Нажмите кнопку — установится Claude Code и откроется вход.')}`;
+    btn.textContent = tr('Подключить Claude');
     btn.classList.add('primary');
   }
   return st;
@@ -1326,7 +1329,7 @@ $('#set-sub-connect').onclick = async () => {
   try {
     const st = await api.connectClaude();
     if (st.terminal) {
-      toast('Открыт Терминал: войдите в Claude в браузере. Статус обновится сам.', 'ok');
+      toast(tr('Открыт Терминал: войдите в Claude в браузере. Статус обновится сам.'), 'ok');
       clearInterval(claudePoll);
       let n = 0;
       claudePoll = setInterval(async () => {
@@ -1350,8 +1353,9 @@ async function openSettings() {
   refreshClaudeStatus();
   $('#set-key').value = '';
   $('#set-key-state').textContent = s.hasApiKey
-    ? s.apiKeyFromEnv ? 'Используется ключ из переменной ANTHROPIC_API_KEY.' : 'Ключ сохранён в Связке ключей macOS. Оставьте поле пустым, чтобы не менять.'
-    : 'Ключ не задан. Создайте его на console.anthropic.com → API Keys. Оплата за токены отдельно от подписки.';
+    ? s.apiKeyFromEnv ? tr('Используется ключ из переменной ANTHROPIC_API_KEY.') : tr('Ключ сохранён в Связке ключей macOS. Оставьте поле пустым, чтобы не менять.')
+    : tr('Ключ не задан. Создайте его на console.anthropic.com → API Keys. Оплата за токены отдельно от подписки.');
+  $('#set-uilang').value = s.uiLanguage || 'auto';
   $('#set-model').value = s.claudeModel;
   $('#set-ailang').value = s.aiTextLanguage || 'auto';
   $('#set-lang').value = s.language;
@@ -1370,8 +1374,8 @@ function renderWhisperList() {
     .map(
       (m) => `<div class="wm ${m.file === selectedWhisper ? 'on' : ''}" data-file="${m.file}">
       <input type="radio" name="wm" ${m.file === selectedWhisper ? 'checked' : ''}>
-      <div class="wm-main">${esc(m.label)}<div class="wm-sub">${m.path ? 'скачана' : `не скачана · ${m.sizeMb} МБ`}</div></div>
-      ${m.path ? '' : `<button class="small dl">Скачать</button><div class="bar hidden"><i></i></div>`}</div>`
+      <div class="wm-main">${esc(tr(m.label))}<div class="wm-sub">${m.path ? tr('скачана') : tr('не скачана · {mb} МБ', { mb: m.sizeMb })}</div></div>
+      ${m.path ? '' : `<button class="small dl">${tr('Скачать')}</button><div class="bar hidden"><i></i></div>`}</div>`
     )
     .join('');
   $$('.wm', el).forEach((row) => {
@@ -1390,11 +1394,11 @@ function renderWhisperList() {
         state.deps = await api.checkDeps();
         selectedWhisper = row.dataset.file;
         renderWhisperList();
-        toast('Модель скачана', 'ok');
+        toast(tr('Модель скачана'), 'ok');
       } catch (er) {
         toast(er.message, 'err');
         dl.disabled = false;
-        dl.textContent = 'Скачать';
+        dl.textContent = tr('Скачать');
       }
     };
   });
@@ -1411,6 +1415,7 @@ $('#set-dir-btn').onclick = async () => {
 };
 $('#set-save').onclick = async () => {
   const patch = {
+    uiLanguage: $('#set-uilang').value,
     aiProvider: selectedProvider,
     aiTextLanguage: $('#set-ailang').value,
     claudeModel: $('#set-model').value,
@@ -1422,17 +1427,42 @@ $('#set-save').onclick = async () => {
     loudnorm: $('#set-loudnorm').checked,
     outputDir: $('#set-dir').value,
   };
-  if (patch.maxDuration <= patch.minDuration) return toast('Максимальная длина должна быть больше минимальной', 'err');
+  if (patch.maxDuration <= patch.minDuration) return toast(tr('Максимальная длина должна быть больше минимальной'), 'err');
   const key = $('#set-key').value.trim();
   if (key) patch.apiKey = key;
   try {
+    const prevLang = state.settings.uiLang;
     state.settings = await api.setSettings(patch);
     $('#modal-settings').classList.add('hidden');
-    toast('Настройки сохранены', 'ok');
+    if (state.settings.uiLang !== prevLang) {
+      // язык сменился: сохраняем открытый проект и перезагружаем окно на новом языке
+      if (state.project) {
+        clearTimeout(saveTimer);
+        await api.saveProject(state.project.dir, { clips: state.project.clips, style: state.project.style });
+        sessionStorage.setItem('reopen', state.project.dir);
+      }
+      location.reload();
+      return;
+    }
+    toast(tr('Настройки сохранены'), 'ok');
     if ($('#screen-home').classList.contains('active')) refreshHome();
   } catch (e) {
     toast(e.message, 'err');
   }
 };
 
-refreshHome().catch((e) => toast(e.message, 'err'));
+// Запуск: язык интерфейса → перевод разметки → главный экран (или проект, открытый до смены языка).
+(async () => {
+  try {
+    const s = await api.getSettings();
+    I18n.setLang(s.uiLang);
+    document.documentElement.lang = s.uiLang;
+    I18n.translateDom(document.body);
+    await refreshHome();
+    const reopen = sessionStorage.getItem('reopen');
+    sessionStorage.removeItem('reopen');
+    if (reopen) openProject(reopen);
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+})();

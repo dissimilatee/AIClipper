@@ -147,7 +147,7 @@
                 <button data-v="crop" title="Неподвижное окно 9:16, положение задаётся вручную">Вручную</button>
                 <button data-v="blur" title="Всё видео целиком на размытом фоне">Размытый фон</button>
               </div>
-              <div id="f-mode-note" class="small muted"></div>
+              <p id="f-mode-note" class="field-note"></p>
             </div>
             <button id="f-swap" class="ghost small hidden">⇅ Поменять спикеров местами</button>
             <label class="field">Позиция по горизонтали <input id="f-cropx" type="range" min="0" max="1" step="0.005" /></label>
@@ -246,6 +246,11 @@
   <div id="modal-settings" class="modal hidden">
     <div class="modal-card">
       <h2>Настройки</h2>
+      <label class="field">Язык интерфейса
+        <select id="set-uilang">
+          <option value="auto">Как в системе · System</option><option value="ru">Русский</option><option value="uk">Українська</option><option value="en">English</option>
+        </select>
+      </label>
       <div class="field">Как подключать ИИ (Claude)
         <div class="seg" id="set-provider">
           <button data-v="subscription">Подписка Claude Pro</button>
@@ -328,6 +333,7 @@
   <video id="video" preload="auto" playsinline></video>
   <video id="thumb-video" preload="auto" playsinline muted></video>
 
+  <script src="../shared/i18n.js"></script>
   <script src="../shared/tracking.js"></script>
   <script src="../shared/cuts.js"></script>
   <script src="../shared/layout.js"></script>

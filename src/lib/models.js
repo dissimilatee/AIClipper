@@ -1,5 +1,6 @@
 // Модели распознавания речи whisper.cpp: где лежат и как скачать.
 const fs = require('fs');
+const { t: tr } = require('../shared/i18n');
 const path = require('path');
 const os = require('os');
 const { app } = require('electron');
@@ -28,12 +29,12 @@ function list() {
 }
 
 async function download(file, onProgress) {
-  if (!MODELS.some((m) => m.file === file)) throw new Error('Неизвестная модель');
+  if (!MODELS.some((m) => m.file === file)) throw new Error(tr('Неизвестная модель'));
   fs.mkdirSync(modelsDir(), { recursive: true });
   const dest = path.join(modelsDir(), file);
   const tmp = dest + '.part';
   const res = await fetch(BASE_URL + file);
-  if (!res.ok || !res.body) throw new Error(`Не удалось скачать модель: HTTP ${res.status}`);
+  if (!res.ok || !res.body) throw new Error(tr('Не удалось скачать модель: HTTP {status}', { status: res.status }));
   const total = Number(res.headers.get('content-length')) || 0;
   const out = fs.createWriteStream(tmp);
   let done = 0;

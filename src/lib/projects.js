@@ -1,5 +1,6 @@
 // Проекты: создание, загрузка видео, извлечение аудио, распознавание речи, поиск клипов ИИ.
 const fs = require('fs');
+const { t: tr } = require('../shared/i18n');
 const path = require('path');
 const { bins, run } = require('./tools');
 const models = require('./models');
@@ -84,8 +85,8 @@ function create({ source, outputDir }) {
 
 async function download(project, emit) {
   const { ytdlp } = bins();
-  if (!ytdlp) throw new Error('Не найден yt-dlp. Установите: brew install yt-dlp');
-  emit('download', 0, 'Подключаюсь к YouTube…');
+  if (!ytdlp) throw new Error(tr('Не найден yt-dlp. Установите: brew install yt-dlp'));
+  emit('download', 0, tr('Подключаюсь к YouTube…'));
   let title = null;
   let file = null;
   await run(
@@ -119,7 +120,7 @@ async function download(project, emit) {
       .filter((f) => f.startsWith('source.'))
       .map((f) => path.join(project.dir, f))[0];
   }
-  if (!file) throw new Error('yt-dlp не сохранил видео');
+  if (!file) throw new Error(tr('yt-dlp не сохранил видео'));
   project.sourcePath = file;
   if (title) project.name = title;
   save(project);
@@ -127,13 +128,13 @@ async function download(project, emit) {
 
 async function probe(project) {
   const { ffprobe } = bins();
-  if (!ffprobe) throw new Error('Не найден ffprobe. Установите: brew install ffmpeg');
+  if (!ffprobe) throw new Error(tr('Не найден ffprobe. Установите: brew install ffmpeg'));
   const { stdout } = await run(ffprobe, [
     '-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', project.sourcePath,
   ]);
   const info = JSON.parse(stdout);
   const v = info.streams.find((s) => s.codec_type === 'video');
-  if (!v) throw new Error('В файле нет видеодорожки');
+  if (!v) throw new Error(tr('В файле нет видеодорожки'));
   let w = v.width;
   let h = v.height;
   let rot = Number(v.tags?.rotate || 0);
@@ -152,7 +153,7 @@ async function probe(project) {
 
 async function extractAudio(project, emit) {
   const { ffmpeg } = bins();
-  if (!project.hasAudio) throw new Error('В видео нет звука — нечего распознавать');
+  if (!project.hasAudio) throw new Error(tr('В видео нет звука — нечего распознавать'));
   const out = path.join(project.dir, 'audio.wav');
   await run(
     ffmpeg,
@@ -164,7 +165,7 @@ async function extractAudio(project, emit) {
         const m = s.match(/out_time_us=(\d+)/g);
         if (m && project.duration) {
           const us = Number(m[m.length - 1].split('=')[1]);
-          emit('audio', Math.min(100, (us / 1e6 / project.duration) * 100), 'Извлекаю звук…');
+          emit('audio', Math.min(100, (us / 1e6 / project.duration) * 100), tr('Извлекаю звук…'));
         }
       },
     }
@@ -174,16 +175,16 @@ async function extractAudio(project, emit) {
 
 async function transcribe(project, settings, emit) {
   const { whisper } = bins();
-  if (!whisper) throw new Error('Не найден whisper.cpp. Установите: brew install whisper-cpp');
+  if (!whisper) throw new Error(tr('Не найден whisper.cpp. Установите: brew install whisper-cpp'));
   let modelPath = models.findModel(settings.whisperModel);
   if (!modelPath) {
     const any = models.list().find((m) => m.path);
-    if (!any) throw new Error('Не скачана модель распознавания речи. Откройте Настройки → Модель Whisper.');
+    if (!any) throw new Error(tr('Не скачана модель распознавания речи. Откройте Настройки → Модель Whisper.'));
     modelPath = any.path;
   }
   const wav = path.join(project.dir, 'audio.wav');
   if (!fs.existsSync(wav)) await extractAudio(project, emit);
-  emit('transcribe', 0, `Распознаю речь (${path.basename(modelPath)})…`);
+  emit('transcribe', 0, tr('Распознаю речь ({model})…', { model: path.basename(modelPath) }));
   const outBase = path.join(project.dir, 'whisper');
   // DTW даёт точное время каждого токена — по нему ставим слова туда, где они реально звучат.
   const dtw = dtwPreset(modelPath);
@@ -208,7 +209,7 @@ async function transcribe(project, settings, emit) {
         const m = s.match(/progress\s*=\s*(\d+)%/g);
         if (m) {
           const pct = Number(m[m.length - 1].match(/(\d+)%/)[1]);
-          emit('transcribe', pct, `Распознаю речь… ${pct}%`);
+          emit('transcribe', pct, tr('Распознаю речь… {p}%', { p: pct }));
         }
       },
     }
@@ -232,9 +233,9 @@ async function transcribe(project, settings, emit) {
     }
     words.push({ t: text, s, e: Math.max(e, s + 0.05), d: d.length ? [d[0], d[d.length - 1]] : null });
   }
-  if (!words.length) throw new Error('Речь не распознана. Проверьте, что в видео есть голос.');
+  if (!words.length) throw new Error(tr('Речь не распознана. Проверьте, что в видео есть голос.'));
   project.language = raw.result?.language || settings.language;
-  emit('transcribe', 99, 'Уточняю границы слов…');
+  emit('transcribe', 99, tr('Уточняю границы слов…'));
   const silences = await detectSilences(wav, project.dir);
   if (dtw && words.some((w) => w.d)) alignWords(words, silences, project.duration);
   else refineWords(words, silences);
@@ -447,29 +448,29 @@ async function processProject(dir, settings, emit) {
     project.error = null;
     save(project);
     if (!project.sourcePath || !fs.existsSync(project.sourcePath)) {
-      if (!project.sourceUrl) throw new Error('Исходное видео не найдено: ' + project.sourcePath);
+      if (!project.sourceUrl) throw new Error(tr('Исходное видео не найдено: {path}', { path: project.sourcePath }));
       await download(project, emit);
     }
-    emit('download', 100, 'Видео готово');
-    emit('probe', 0, 'Читаю параметры видео…');
+    emit('download', 100, tr('Видео готово'));
+    emit('probe', 0, tr('Читаю параметры видео…'));
     await probe(project);
-    emit('probe', 100, `${project.width}×${project.height}, ${Math.round(project.duration)} с`);
+    emit('probe', 100, tr('{w}×{h}, {d} с', { w: project.width, h: project.height, d: Math.round(project.duration) }));
     let words = loadWords(project);
     if (!words) {
       await extractAudio(project, emit);
-      emit('audio', 100, 'Звук извлечён');
+      emit('audio', 100, tr('Звук извлечён'));
       words = await transcribe(project, settings, emit);
     } else {
-      emit('audio', 100, 'Звук извлечён');
+      emit('audio', 100, tr('Звук извлечён'));
     }
-    emit('transcribe', 100, `Распознано слов: ${words.length}`);
+    emit('transcribe', 100, tr('Распознано слов: {n}', { n: words.length }));
     if (!project.clips.length) {
-      emit('ai', 5, 'ИИ читает транскрипт и ищет лучшие моменты…');
+      emit('ai', 5, tr('ИИ читает транскрипт и ищет лучшие моменты…'));
       project.clips = await ai.findClips({ project, words, settings, key: project.dir });
-      emit('ai', 100, `Найдено клипов: ${project.clips.length}`);
+      emit('ai', 100, tr('Найдено клипов: {n}', { n: project.clips.length }));
     }
-    await frameClips(project, (pct) => emit('faces', pct, 'Ищу лица и подбираю кадр 9:16…'));
-    emit('faces', 100, 'Кадр подобран');
+    await frameClips(project, (pct) => emit('faces', pct, tr('Ищу лица и подбираю кадр 9:16…')));
+    emit('faces', 100, tr('Кадр подобран'));
     project.status = 'ready';
     save(project);
     return project;

@@ -4,6 +4,7 @@
 //    Для личного использования: запросы идут в лимиты подписки, API не тарифицируется.
 //  - 'api': через Anthropic API по ключу (оплата за токены).
 const os = require('os');
+const { t: tr } = require('../shared/i18n');
 const Anthropic = require('@anthropic-ai/sdk');
 const { betaZodOutputFormat } = require('@anthropic-ai/sdk/helpers/beta/zod');
 const { z } = require('zod');
@@ -90,17 +91,17 @@ ${outputLanguage(settings)} Titles are overlaid on the video as a hook: short, p
 function friendlyCliError(text) {
   const t = String(text || '');
   if (/not logged in|please run \/login|\/login|invalid api key|authentication|oauth|unauthori[sz]ed|401/i.test(t)) {
-    return 'Claude не подключён. Откройте Настройки → «Подключить Claude» и войдите аккаунтом с подпиской.';
+    return tr('Claude не подключён. Откройте Настройки → «Подключить Claude» и войдите аккаунтом с подпиской.');
   }
   if (/usage limit|limit reached|rate limit|429|reset/i.test(t)) {
-    return 'Достигнут лимит подписки Claude. Попробуйте позже.\n' + t.slice(0, 300);
+    return tr('Достигнут лимит подписки Claude. Попробуйте позже.\n{detail}', { detail: t.slice(0, 300) });
   }
-  return 'Ошибка Claude: ' + t.slice(0, 500);
+  return tr('Ошибка Claude: {msg}', { msg: t.slice(0, 500) });
 }
 
 async function askCli({ system, user, schema, settings, key }) {
   const { claude } = bins();
-  if (!claude) throw new Error('Claude Code не установлен. Откройте Настройки → «Подключить Claude».');
+  if (!claude) throw new Error(tr('Claude Code не установлен. Откройте Настройки → «Подключить Claude».'));
   // Убираем переменные API, чтобы запрос гарантированно шёл через подписку, а не через платный API.
   const env = { ...ENV };
   delete env.ANTHROPIC_API_KEY;
@@ -128,13 +129,13 @@ async function askCli({ system, user, schema, settings, key }) {
     } catch {}
   }
   const parsed = schema.safeParse(out);
-  if (!parsed.success) throw new Error('ИИ вернул ответ в неожиданном формате. Попробуйте ещё раз.');
+  if (!parsed.success) throw new Error(tr('ИИ вернул ответ в неожиданном формате. Попробуйте ещё раз.'));
   return parsed.data;
 }
 
 async function askApi({ system, user, schema, settings }) {
   const apiKey = settingsStore.getApiKey();
-  if (!apiKey) throw new Error('Не задан API-ключ Anthropic. Откройте Настройки и вставьте ключ.');
+  if (!apiKey) throw new Error(tr('Не задан API-ключ Anthropic. Откройте Настройки и вставьте ключ.'));
   const client = new Anthropic({ apiKey, baseURL: 'https://api.anthropic.com' });
   const model = settings.claudeModel || 'claude-opus-5-5';
   // Серверный фолбэк при отказе модели есть у Opus/Sonnet 5.5, но не у Haiku.
@@ -151,19 +152,19 @@ async function askApi({ system, user, schema, settings }) {
       messages: [{ role: 'user', content: user }],
     });
   } catch (e) {
-    if (e instanceof Anthropic.AuthenticationError) throw new Error('Неверный API-ключ Anthropic. Проверьте его в Настройках.');
-    if (e instanceof Anthropic.PermissionDeniedError) throw new Error('У ключа нет доступа к модели: ' + e.message);
-    if (e instanceof Anthropic.RateLimitError) throw new Error('Превышен лимит запросов к Claude. Попробуйте через минуту.');
-    if (e instanceof Anthropic.BadRequestError) throw new Error('Claude отклонил запрос: ' + e.message);
-    if (e instanceof Anthropic.APIConnectionError) throw new Error('Нет соединения с api.anthropic.com. Проверьте интернет.');
-    if (e instanceof Anthropic.APIError) throw new Error(`Ошибка Claude API (${e.status}): ${e.message}`);
+    if (e instanceof Anthropic.AuthenticationError) throw new Error(tr('Неверный API-ключ Anthropic. Проверьте его в Настройках.'));
+    if (e instanceof Anthropic.PermissionDeniedError) throw new Error(tr('У ключа нет доступа к модели: {msg}', { msg: e.message }));
+    if (e instanceof Anthropic.RateLimitError) throw new Error(tr('Превышен лимит запросов к Claude. Попробуйте через минуту.'));
+    if (e instanceof Anthropic.BadRequestError) throw new Error(tr('Claude отклонил запрос: {msg}', { msg: e.message }));
+    if (e instanceof Anthropic.APIConnectionError) throw new Error(tr('Нет соединения с api.anthropic.com. Проверьте интернет.'));
+    if (e instanceof Anthropic.APIError) throw new Error(tr('Ошибка Claude API ({status}): {msg}', { status: e.status, msg: e.message }));
     throw e;
   }
   if (response.stop_reason === 'refusal') {
-    throw new Error('Claude отказался обрабатывать это видео' + (response.stop_details?.explanation ? ': ' + response.stop_details.explanation : ''));
+    throw new Error(tr('Claude отказался обрабатывать это видео') + (response.stop_details?.explanation ? ': ' + response.stop_details.explanation : ''));
   }
-  if (response.stop_reason === 'max_tokens') throw new Error('Ответ ИИ обрезан. Попробуйте запросить меньше клипов.');
-  if (!response.parsed_output) throw new Error('ИИ вернул ответ в неожиданном формате. Попробуйте ещё раз.');
+  if (response.stop_reason === 'max_tokens') throw new Error(tr('Ответ ИИ обрезан. Попробуйте запросить меньше клипов.'));
+  if (!response.parsed_output) throw new Error(tr('ИИ вернул ответ в неожиданном формате. Попробуйте ещё раз.'));
   return response.parsed_output;
 }
 
@@ -251,7 +252,7 @@ async function clipAction({ project, words, clip, action, settings, key }) {
       : `Make the opening stronger: move the start to the most gripping phrase near the current start (you may go up to 30 s earlier or 15 s later) so the first 2 seconds hook the viewer. Keep the same ending unless it must change to stay a complete thought.`;
   const r = await ask({ system: sys, schema: RangeSchema, settings, key, user: `${head}\n${task}\n\n${transcript}` });
   const s = snap(r.start, r.end, words, project.duration);
-  if (!s || s.end - s.start < 3) throw new Error('ИИ предложил слишком короткий отрезок. Попробуйте ещё раз.');
+  if (!s || s.end - s.start < 3) throw new Error(tr('ИИ предложил слишком короткий отрезок. Попробуйте ещё раз.'));
   return { start: s.start, end: s.end, note: r.note };
 }
 
