@@ -1,0 +1,74 @@
+// Настройки приложения: хранятся в userData/settings.json, API-ключ шифруется через Keychain (safeStorage).
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const { app, safeStorage } = require('electron');
+
+const DEFAULTS = {
+  claudeModel: 'claude-opus-5-5',
+  whisperModel: 'ggml-large-v3-turbo-q5_0.bin',
+  language: 'auto',
+  outputDir: path.join(os.homedir(), 'Movies', 'AIClipper'),
+  clipCount: 8,
+  minDuration: 20,
+  maxDuration: 60,
+  loudnorm: true,
+};
+
+const file = () => path.join(app.getPath('userData'), 'settings.json');
+
+function readRaw() {
+  try {
+    return JSON.parse(fs.readFileSync(file(), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function load() {
+  const raw = readRaw();
+  const s = { ...DEFAULTS, ...raw };
+  delete s.apiKeyEnc;
+  delete s.apiKeyPlain;
+  s.hasApiKey = Boolean(getApiKey());
+  s.apiKeyFromEnv = !raw.apiKeyEnc && !raw.apiKeyPlain && Boolean(process.env.ANTHROPIC_API_KEY);
+  return s;
+}
+
+function save(patch) {
+  const raw = readRaw();
+  const next = { ...raw };
+  for (const [k, v] of Object.entries(patch)) {
+    if (k === 'apiKey') continue;
+    if (k in DEFAULTS) next[k] = v;
+  }
+  if (typeof patch.apiKey === 'string') {
+    delete next.apiKeyEnc;
+    delete next.apiKeyPlain;
+    const key = patch.apiKey.trim();
+    if (key) {
+      if (safeStorage.isEncryptionAvailable()) {
+        next.apiKeyEnc = safeStorage.encryptString(key).toString('base64');
+      } else {
+        next.apiKeyPlain = key;
+      }
+    }
+  }
+  fs.mkdirSync(path.dirname(file()), { recursive: true });
+  fs.writeFileSync(file(), JSON.stringify(next, null, 2));
+  return load();
+}
+
+function getApiKey() {
+  const raw = readRaw();
+  if (raw.apiKeyEnc) {
+    try {
+      return safeStorage.decryptString(Buffer.from(raw.apiKeyEnc, 'base64'));
+    } catch {
+      return null;
+    }
+  }
+  return raw.apiKeyPlain || process.env.ANTHROPIC_API_KEY || null;
+}
+
+module.exports = { load, save, getApiKey, DEFAULTS };

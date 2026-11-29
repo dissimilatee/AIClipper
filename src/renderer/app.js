@@ -1,0 +1,802 @@
+/* global api, ClipRender */
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const R = ClipRender;
+
+const state = {
+  settings: null,
+  deps: null,
+  project: null, // { ...project.json, words }
+  clipId: null,
+  exporting: false,
+};
+
+// ---------- утилиты ----------
+
+function fmtTime(t, withTenths = true) {
+  if (!Number.isFinite(t)) t = 0;
+  const m = Math.floor(t / 60);
+  const s = t - m * 60;
+  return `${m}:${(withTenths ? s.toFixed(1) : Math.floor(s).toString()).padStart(withTenths ? 4 : 2, '0')}`;
+}
+function fmtDur(t) {
+  if (!t) return '';
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const s = Math.floor(t % 60);
+  return h ? `${h} ч ${m} мин` : m ? `${m} мин ${s} с` : `${s} с`;
+}
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+function toast(msg, kind = '', action) {
+  const el = document.createElement('div');
+  el.className = 'toast ' + kind;
+  el.textContent = msg;
+  if (action) {
+    const b = document.createElement('button');
+    b.className = 'small';
+    b.textContent = action.label;
+    b.onclick = () => { action.fn(); el.remove(); };
+    el.appendChild(document.createElement('br'));
+    el.appendChild(b);
+  }
+  $('#toasts').appendChild(el);
+  setTimeout(() => el.remove(), action ? 12000 : kind === 'err' ? 9000 : 4000);
+}
+function show(screen) {
+  $$('.screen').forEach((s) => s.classList.toggle('active', s.id === 'screen-' + screen));
+  if (screen !== 'editor') video.pause();
+}
+let saveTimer = null;
+function scheduleSave(extra = {}) {
+  clearTimeout(saveTimer);
+  const p = state.project;
+  if (!p) return;
+  saveTimer = setTimeout(() => {
+    api.saveProject(p.dir, { clips: p.clips, style: p.style, ...extra }).catch((e) => toast(e.message, 'err'));
+  }, 400);
+}
+const curClip = () => state.project?.clips.find((c) => c.id === state.clipId) || null;
+const style = () => state.project.style;
+
+// ---------- главный экран ----------
+
+async function refreshHome() {
+  [state.settings, state.deps] = await Promise.all([api.getSettings(), api.checkDeps()]);
+  renderDeps();
+  const list = await api.listProjects();
+  const el = $('#project-list');
+  if (!list.length) {
+    el.innerHTML = '<div class="muted small">Пока нет проектов. Добавьте первое видео.</div>';
+    return;
+  }
+  const label = { ready: 'готово', error: 'ошибка', processing: 'не завершён', new: 'новый' };
+  el.innerHTML = list
+    .map(
+      (p) => `<div class="proj" data-dir="${esc(p.dir)}">
+        <div class="p-main"><div class="p-name">${esc(p.name)}</div>
+        <div class="p-meta">${fmtDur(p.duration)}${p.clips ? ` · клипов: ${p.clips}` : ''} · ${new Date(p.updatedAt).toLocaleString('ru')}</div></div>
+        <span class="badge ${p.status}">${label[p.status] || p.status}</span>
+        <button class="ghost tiny del" title="Удалить проект">✕</button></div>`
+    )
+    .join('');
+  $$('.proj', el).forEach((row) => {
+    row.onclick = (e) => {
+      if (e.target.closest('.del')) return;
+      openProject(row.dataset.dir);
+    };
+    $('.del', row).onclick = async () => {
+      try {
+        if (await api.deleteProject(row.dataset.dir)) refreshHome();
+      } catch (e) { toast(e.message, 'err'); }
+    };
+  });
+}
+
+function renderDeps() {
+  const d = state.deps;
+  const s = state.settings;
+  const out = [];
+  const missing = [];
+  if (!d.ffmpeg || !d.ffprobe) missing.push('ffmpeg');
+  if (!d.ytdlp) missing.push('yt-dlp');
+  if (!d.whisper) missing.push('whisper-cpp');
+  if (missing.length) {
+    out.push(`<div class="warn-box">Для работы нужны бесплатные утилиты: <b>${missing.join(', ')}</b>.
+      ${d.brew ? '' : '<br>Сначала установится Homebrew: откроется Терминал, там нужно будет ввести пароль от Mac.'}
+      <div class="row gap"><button class="small primary" id="deps-install">Установить автоматически</button>
+      <button class="small" id="deps-recheck">Проверить снова</button></div>
+      <pre id="deps-log" class="deps-log hidden"></pre></div>`);
+  }
+  if (!d.models.some((m) => m.path)) {
+    out.push(`<div class="warn-box">Не скачана модель распознавания речи Whisper.<br><button class="small" data-open-settings>Открыть настройки</button></div>`);
+  }
+  if (!s.hasApiKey) {
+    out.push(`<div class="warn-box">Не задан API-ключ Anthropic — без него ИИ не сможет искать моменты. Ключ создаётся на console.anthropic.com.<br><button class="small" data-open-settings>Указать ключ</button></div>`);
+  }
+  $('#deps-warn').innerHTML = out.join('');
+  $('#deps-recheck') && ($('#deps-recheck').onclick = refreshHome);
+  $('#deps-install') && ($('#deps-install').onclick = installDeps);
+  $$('[data-open-settings]').forEach((b) => (b.onclick = openSettings));
+}
+
+async function installDeps() {
+  const btn = $('#deps-install');
+  const log = $('#deps-log');
+  btn.disabled = true;
+  btn.textContent = 'Устанавливаю… (несколько минут)';
+  log.classList.remove('hidden');
+  log.textContent = '';
+  const off = api.onDepsLog((s) => {
+    log.textContent = (log.textContent + s).slice(-4000);
+    log.scrollTop = log.scrollHeight;
+  });
+  try {
+    const r = await api.installDeps();
+    if (r.terminal) {
+      toast('Открыт Терминал с установкой. Когда там появится «Готово!», нажмите «Проверить снова».', 'ok');
+      btn.textContent = 'Установка идёт в Терминале';
+    } else {
+      toast('Утилиты установлены', 'ok');
+      refreshHome();
+    }
+  } catch (e) {
+    toast('Не удалось установить:\n' + e.message, 'err');
+    btn.disabled = false;
+    btn.textContent = 'Установить автоматически';
+  } finally {
+    off();
+  }
+}
+
+async function startSource(source) {
+  try {
+    const p = await api.createProject(source);
+    runProcessing(p.dir, p.name);
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+$('#btn-open').onclick = async () => {
+  const f = await api.openVideoDialog();
+  if (f) startSource(f);
+};
+$('#btn-url').onclick = () => {
+  const v = $('#url-input').value.trim();
+  if (!/^https?:\/\//i.test(v)) return toast('Вставьте ссылку, начинающуюся с https://', 'err');
+  $('#url-input').value = '';
+  startSource(v);
+};
+$('#url-input').addEventListener('keydown', (e) => e.key === 'Enter' && $('#btn-url').click());
+
+const dz = $('#dropzone');
+['dragenter', 'dragover'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add('over'); }));
+['dragleave', 'drop'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove('over'); }));
+dz.addEventListener('drop', (e) => {
+  const f = e.dataTransfer.files[0];
+  if (f) startSource(api.pathForFile(f));
+});
+document.addEventListener('dragover', (e) => e.preventDefault());
+document.addEventListener('drop', (e) => e.preventDefault());
+
+// ---------- обработка ----------
+
+let procDir = null;
+const STAGES = ['download', 'probe', 'audio', 'transcribe', 'ai'];
+
+api.onProgress(({ dir, stage, pct, message }) => {
+  if (dir !== procDir) return;
+  const idx = STAGES.indexOf(stage);
+  $$('#stages li').forEach((li, i) => {
+    if (i < idx) { li.className = 'done'; $('.bar i', li).style.width = '100%'; }
+  });
+  const li = $(`#stages li[data-stage="${stage}"]`);
+  li.className = pct >= 100 ? 'done' : 'active';
+  $('.bar i', li).style.width = Math.max(2, pct) + '%';
+  if (message) $('.st-msg', li).textContent = message;
+});
+
+async function runProcessing(dir, name) {
+  procDir = dir;
+  show('process');
+  $('#proc-title').textContent = name || 'Обработка';
+  $$('#stages li').forEach((li) => { li.className = ''; $('.bar i', li).style.width = '0'; $('.st-msg', li).textContent = ''; });
+  $('#proc-error').classList.add('hidden');
+  $('#btn-proc-retry').classList.add('hidden');
+  $('#btn-proc-home').classList.add('hidden');
+  $('#btn-proc-cancel').classList.remove('hidden');
+  try {
+    const p = await api.processProject(dir);
+    if (procDir !== dir) return;
+    openEditor(p);
+  } catch (e) {
+    if (procDir !== dir) return;
+    $('#proc-error').textContent = e.cancelled ? 'Обработка отменена.' : e.message;
+    $('#proc-error').classList.remove('hidden');
+    $('#btn-proc-retry').classList.remove('hidden');
+    $('#btn-proc-home').classList.remove('hidden');
+    $('#btn-proc-cancel').classList.add('hidden');
+  }
+}
+$('#btn-proc-cancel').onclick = () => procDir && api.cancelProject(procDir);
+$('#btn-proc-retry').onclick = async () => {
+  const p = await api.loadProject(procDir);
+  runProcessing(procDir, p.name);
+};
+$('#btn-proc-home').onclick = () => { procDir = null; show('home'); refreshHome(); };
+
+async function openProject(dir) {
+  try {
+    const p = await api.loadProject(dir);
+    if (p.status === 'ready') openEditor(p);
+    else runProcessing(dir, p.name);
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+// ---------- редактор ----------
+
+const video = $('#video');
+const canvas = $('#preview');
+const ctx = canvas.getContext('2d');
+let groupsCache = { key: '', groups: [] };
+
+function openEditor(p) {
+  procDir = null;
+  p.style = { ...R.DEFAULT_STYLE, ...(p.style || {}) };
+  state.project = p;
+  state.clipId = p.clips[0]?.id || null;
+  $('#ed-name').textContent = p.name;
+  video.src = api.fileUrl(p.sourcePath);
+  show('editor');
+  renderClipList();
+  bindStyleForm();
+  selectClip(state.clipId);
+}
+
+function getGroups(clip) {
+  const st = style();
+  const key = `${clip.id}|${clip.start}|${clip.end}|${st.wordsPerLine}|${state.wordsVersion || 0}`;
+  if (groupsCache.key !== key) {
+    groupsCache = { key, groups: R.captionGroups(R.clipWords(state.project.words, clip), st) };
+  }
+  return groupsCache.groups;
+}
+
+function renderClipList() {
+  const el = $('#clip-list');
+  const clips = state.project.clips;
+  if (!clips.length) {
+    el.innerHTML = '<div class="empty-list">Клипов нет.<br>Нажмите «Найти клипы ИИ» или «Клип вручную».</div>';
+    return;
+  }
+  el.innerHTML = clips
+    .map(
+      (c, i) => `<div class="clip ${c.id === state.clipId ? 'sel' : ''}" data-id="${c.id}">
+      <div class="c-top"><input type="checkbox" class="c-sel" ${c.selected ? 'checked' : ''} title="Включить в экспорт">
+      <span class="muted small">#${i + 1}</span>${c.score ? `<span class="score ${c.score >= 80 ? 'hi' : ''}">${c.score}</span>` : ''}
+      ${c.exportedPath ? '<span class="c-done">✓ экспорт</span>' : ''}</div>
+      <div class="c-title">${esc(c.title || 'Без названия')}</div>
+      <div class="c-meta"><span class="mono">${fmtTime(c.start, false)}–${fmtTime(c.end, false)}</span><span>${Math.round(c.end - c.start)} с</span></div>
+      <div class="c-prog hidden"><i></i></div></div>`
+    )
+    .join('');
+  $$('.clip', el).forEach((row) => {
+    row.onclick = (e) => {
+      if (e.target.classList.contains('c-sel')) return;
+      selectClip(row.dataset.id);
+    };
+    $('.c-sel', row).onchange = (e) => {
+      const c = clips.find((x) => x.id === row.dataset.id);
+      c.selected = e.target.checked;
+      scheduleSave();
+      updateExportButton();
+    };
+  });
+  updateExportButton();
+}
+
+function updateExportButton() {
+  const n = state.project.clips.filter((c) => c.selected).length;
+  $('#btn-export-all').textContent = `Экспорт выбранных (${n})`;
+  $('#btn-export-all').disabled = !n || state.exporting;
+}
+
+function selectClip(id) {
+  state.clipId = id;
+  $$('#clip-list .clip').forEach((r) => r.classList.toggle('sel', r.dataset.id === id));
+  const c = curClip();
+  $('#no-clip').classList.toggle('hidden', Boolean(c));
+  $('#clip-form').classList.toggle('hidden', !c);
+  if (!c) return;
+  video.pause();
+  seek(c.start);
+  fillClipForm();
+  renderTranscript();
+}
+
+function seek(t) {
+  if (Number.isFinite(t)) video.currentTime = Math.max(0, Math.min(t, state.project.duration || t));
+}
+
+function fillClipForm() {
+  const c = curClip();
+  $('#f-title').value = c.title || '';
+  $('#f-show-title').checked = c.showTitle !== false;
+  $('#f-start').value = c.start.toFixed(2);
+  $('#f-end').value = c.end.toFixed(2);
+  $('#f-duration').textContent = `Длительность: ${(c.end - c.start).toFixed(1)} с`;
+  $$('#f-mode button').forEach((b) => b.classList.toggle('on', b.dataset.v === (c.mode || 'crop')));
+  $('#f-cropx').value = c.cropX ?? 0.5;
+  $('#f-cropy').value = c.cropY ?? 0.5;
+  $('#f-zoom').value = c.zoom ?? 1;
+  $('#f-caption').value = c.caption || '';
+  $('#f-tags').value = (c.hashtags || []).map((h) => '#' + h).join(' ');
+  $('#f-reason').textContent = c.reason ? `ИИ: ${c.reason}` : '';
+  $('#f-exported').innerHTML = c.exportedPath ? `Экспортирован: <a id="lnk-exp">показать файл</a>` : '';
+  $('#lnk-exp') && ($('#lnk-exp').onclick = () => api.showInFolder(c.exportedPath));
+}
+
+function updateClip(patch, { list = false, form = false } = {}) {
+  const c = curClip();
+  if (!c) return;
+  Object.assign(c, patch);
+  if ('start' in patch || 'end' in patch || 'title' in patch || 'mode' in patch || 'cropX' in patch || 'cropY' in patch || 'zoom' in patch || 'showTitle' in patch) {
+    c.exportedPath = null; // клип изменён — старый экспорт уже не соответствует
+  }
+  if (list) renderClipList();
+  if (form) fillClipForm();
+  scheduleSave();
+}
+
+function setBounds(start, end) {
+  const c = curClip();
+  const dur = state.project.duration;
+  start = Math.max(0, Math.min(start, dur - 0.5));
+  end = Math.max(start + 0.5, Math.min(end, dur));
+  updateClip({ start: Math.round(start * 100) / 100, end: Math.round(end * 100) / 100 }, { list: true, form: true });
+  renderTranscript();
+  return c;
+}
+
+$('#f-title').oninput = (e) => {
+  updateClip({ title: e.target.value });
+  const row = $(`.clip[data-id="${state.clipId}"] .c-title`);
+  if (row) row.textContent = e.target.value || 'Без названия';
+};
+$('#f-show-title').onchange = (e) => updateClip({ showTitle: e.target.checked });
+$('#f-start').onchange = (e) => setBounds(Number(e.target.value), curClip().end);
+$('#f-end').onchange = (e) => setBounds(curClip().start, Number(e.target.value));
+$('#f-start-now').onclick = () => setBounds(video.currentTime, curClip().end);
+$('#f-end-now').onclick = () => setBounds(curClip().start, video.currentTime);
+$$('#f-mode button').forEach((b) => (b.onclick = () => updateClip({ mode: b.dataset.v }, { form: true })));
+$('#f-cropx').oninput = (e) => updateClip({ cropX: Number(e.target.value) });
+$('#f-cropy').oninput = (e) => updateClip({ cropY: Number(e.target.value) });
+$('#f-zoom').oninput = (e) => updateClip({ zoom: Number(e.target.value) });
+$('#f-caption').oninput = (e) => updateClip({ caption: e.target.value });
+$('#f-tags').oninput = (e) => updateClip({ hashtags: e.target.value.split(/[\s,]+/).map((h) => h.replace(/^#/, '')).filter(Boolean) });
+$('#btn-delete-clip').onclick = () => {
+  const p = state.project;
+  const i = p.clips.findIndex((c) => c.id === state.clipId);
+  if (i < 0) return;
+  p.clips.splice(i, 1);
+  scheduleSave();
+  renderClipList();
+  selectClip(p.clips[Math.min(i, p.clips.length - 1)]?.id || null);
+};
+$('#btn-add-clip').onclick = () => {
+  const p = state.project;
+  const t = video.currentTime;
+  const c = {
+    id: Math.random().toString(36).slice(2, 10),
+    start: Math.round(t * 100) / 100,
+    end: Math.round(Math.min(p.duration, t + 30) * 100) / 100,
+    title: 'Новый клип', caption: '', hashtags: [], score: 0, reason: '',
+    mode: 'crop', cropX: 0.5, cropY: 0.5, zoom: 1, showTitle: true, selected: true,
+  };
+  p.clips.push(c);
+  scheduleSave();
+  renderClipList();
+  selectClip(c.id);
+};
+
+// вкладки инспектора
+$$('.tab').forEach((t) => (t.onclick = () => {
+  $$('.tab').forEach((x) => x.classList.toggle('active', x === t));
+  $$('.tab-pane').forEach((p) => p.classList.toggle('active', p.dataset.pane === t.dataset.tab));
+}));
+
+// ---------- стиль ----------
+
+const STYLE_FIELDS = [
+  ['#s-subtitles', 'subtitles', 'check'], ['#s-font', 'font'], ['#s-size', 'fontSize', 'num'], ['#s-wpl', 'wordsPerLine', 'num'],
+  ['#s-posy', 'posY', 'num'], ['#s-upper', 'uppercase', 'check'], ['#s-color', 'textColor'], ['#s-stroke', 'strokeColor'],
+  ['#s-hl', 'highlight', 'check'], ['#s-hlcolor', 'highlightColor'], ['#s-tmode', 'titleMode'], ['#s-tsec', 'titleSeconds', 'num'],
+  ['#s-tsize', 'titleSize', 'num'], ['#s-ty', 'titleY', 'num'], ['#s-tcolor', 'titleColor'], ['#s-tbg', 'titleBg'], ['#s-safe', 'safeZones', 'check'],
+];
+function bindStyleForm() {
+  const st = style();
+  for (const [sel, key, kind] of STYLE_FIELDS) {
+    const el = $(sel);
+    if (kind === 'check') el.checked = Boolean(st[key]);
+    else el.value = st[key];
+    el.oninput = el.onchange = () => {
+      st[key] = kind === 'check' ? el.checked : kind === 'num' ? Number(el.value) : el.value;
+      scheduleSave();
+    };
+  }
+}
+
+// ---------- транскрипт ----------
+
+function renderTranscript() {
+  const c = curClip();
+  const el = $('#transcript');
+  if (!c) { el.innerHTML = ''; return; }
+  const words = state.project.words;
+  const html = [];
+  words.forEach((w, i) => {
+    if (w.e <= c.start || w.s >= c.end) return;
+    html.push(`<span data-i="${i}">${esc(w.t)}</span>`);
+  });
+  el.innerHTML = html.join(' ') || '<span class="muted">В этом отрезке нет речи</span>';
+}
+$('#transcript').addEventListener('click', (e) => {
+  const sp = e.target.closest('span[data-i]');
+  if (!sp || sp.isContentEditable) return;
+  seek(state.project.words[Number(sp.dataset.i)].s);
+});
+$('#transcript').addEventListener('dblclick', (e) => {
+  const sp = e.target.closest('span[data-i]');
+  if (!sp) return;
+  sp.contentEditable = 'true';
+  sp.focus();
+  document.getSelection().selectAllChildren(sp);
+  const finish = (commit) => {
+    sp.contentEditable = 'false';
+    const i = Number(sp.dataset.i);
+    const w = state.project.words[i];
+    const v = sp.textContent.trim();
+    if (commit && v && v !== w.t) {
+      w.t = v;
+      state.wordsVersion = (state.wordsVersion || 0) + 1;
+      api.saveProject(state.project.dir, { words: state.project.words }).catch((er) => toast(er.message, 'err'));
+    } else sp.textContent = w.t;
+  };
+  sp.onkeydown = (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); sp.blur(); }
+    if (ev.key === 'Escape') { sp.textContent = state.project.words[Number(sp.dataset.i)].t; sp.blur(); }
+    ev.stopPropagation();
+  };
+  sp.onblur = () => finish(true);
+});
+
+// ---------- плеер и таймлайн ----------
+
+$('#btn-play').onclick = togglePlay;
+function togglePlay() {
+  const c = curClip();
+  if (!c) return;
+  if (video.paused) {
+    if (video.currentTime < c.start - 0.05 || video.currentTime >= c.end - 0.05) seek(c.start);
+    video.play().catch(() => {});
+  } else video.pause();
+}
+video.addEventListener('play', () => ($('#btn-play').textContent = '❚❚'));
+video.addEventListener('pause', () => ($('#btn-play').textContent = '▶︎'));
+video.addEventListener('error', () => {
+  if (state.project) toast('Не удаётся воспроизвести исходник в превью (кодек не поддерживается). Экспорт при этом работает.', 'err');
+});
+
+function tlWindow(c) {
+  const dur = state.project.duration;
+  const pad = Math.max(5, (c.end - c.start) * 0.35);
+  const from = Math.max(0, c.start - pad);
+  const to = Math.min(dur, c.end + pad);
+  return { from, to };
+}
+
+function drawTimeline() {
+  const c = curClip();
+  if (!c) return;
+  const { from, to } = tlWindow(c);
+  const span = to - from || 1;
+  const reg = $('.tl-region');
+  reg.style.left = ((c.start - from) / span) * 100 + '%';
+  reg.style.width = ((c.end - c.start) / span) * 100 + '%';
+  $('.tl-playhead').style.left = ((video.currentTime - from) / span) * 100 + '%';
+  $('#tl-from').textContent = fmtTime(from, false);
+  $('#tl-to').textContent = fmtTime(to, false);
+}
+
+(function bindTimeline() {
+  const track = $('.tl-track');
+  let drag = null;
+  const timeAt = (clientX, win) => {
+    const r = track.getBoundingClientRect();
+    return win.from + ((clientX - r.left) / r.width) * (win.to - win.from);
+  };
+  track.addEventListener('pointerdown', (e) => {
+    const c = curClip();
+    if (!c) return;
+    const win = tlWindow(c); // фиксируем окно на время перетаскивания
+    if (e.target.classList.contains('tl-handle')) {
+      drag = { side: e.target.classList.contains('left') ? 'start' : 'end', win };
+      track.setPointerCapture(e.pointerId);
+    } else {
+      seek(timeAt(e.clientX, win));
+    }
+  });
+  track.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const c = curClip();
+    const t = timeAt(e.clientX, drag.win);
+    if (drag.side === 'start') c.start = Math.max(0, Math.min(t, c.end - 0.5));
+    else c.end = Math.min(state.project.duration, Math.max(t, c.start + 0.5));
+    seek(drag.side === 'start' ? c.start : c.end);
+  });
+  track.addEventListener('pointerup', () => {
+    if (!drag) return;
+    drag = null;
+    const c = curClip();
+    setBounds(c.start, c.end);
+  });
+})();
+
+function frame() {
+  requestAnimationFrame(frame);
+  if (!$('#screen-editor').classList.contains('active') || !state.project) return;
+  const c = curClip();
+  const p = state.project;
+  const W = canvas.width;
+  const H = canvas.height;
+  if (!c) {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+    return;
+  }
+  if (!video.paused && video.currentTime >= c.end) {
+    if ($('#chk-loop').checked) seek(c.start);
+    else { video.pause(); seek(c.end); }
+  }
+  if (video.readyState >= 2) R.drawVideo(ctx, W, H, video, p, c);
+  const t = video.currentTime - c.start;
+  const groups = getGroups(c);
+  const st = style();
+  if (t >= 0 && t <= c.end - c.start) {
+    R.drawOverlay(ctx, W, H, { clip: c, groups, style: st, state: R.stateAt(groups, c, st, t, c.end - c.start) });
+  }
+  if (st.safeZones) R.drawSafeZones(ctx, W, H);
+  $('#time').textContent = `${fmtTime(Math.max(0, t))} / ${fmtTime(c.end - c.start)}`;
+  drawTimeline();
+  highlightTranscript();
+}
+requestAnimationFrame(frame);
+
+let lastCur = null;
+function highlightTranscript() {
+  const t = video.currentTime;
+  const words = state.project.words;
+  let idx = -1;
+  // бинарный поиск слова под курсором
+  let lo = 0, hi = words.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (words[mid].s <= t) { idx = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  if (idx === lastCur) return;
+  lastCur = idx;
+  $$('#transcript span.cur').forEach((s) => s.classList.remove('cur'));
+  const sp = $(`#transcript span[data-i="${idx}"]`);
+  if (sp) sp.classList.add('cur');
+}
+
+// превью рисуем в разрешении, близком к экранному
+new ResizeObserver(() => {
+  const r = canvas.getBoundingClientRect();
+  const h = Math.round(Math.min(1920, Math.max(480, r.height * devicePixelRatio)));
+  const w = Math.round((h * 9) / 16);
+  if (canvas.height !== h) { canvas.height = h; canvas.width = w; }
+}).observe(canvas);
+
+document.addEventListener('keydown', (e) => {
+  if (!$('#screen-editor').classList.contains('active')) return;
+  if (e.target.closest('input, textarea, select, [contenteditable=true]')) return;
+  if (!$('#modal-settings').classList.contains('hidden') || !$('#modal-ai').classList.contains('hidden')) return;
+  const c = curClip();
+  if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+  else if (e.code === 'ArrowLeft') { e.preventDefault(); seek(video.currentTime - (e.shiftKey ? 0.1 : 1)); }
+  else if (e.code === 'ArrowRight') { e.preventDefault(); seek(video.currentTime + (e.shiftKey ? 0.1 : 1)); }
+  else if (e.code === 'KeyI' && c) setBounds(video.currentTime, c.end);
+  else if (e.code === 'KeyO' && c) setBounds(c.start, video.currentTime);
+});
+
+$('#btn-back').onclick = () => {
+  clearTimeout(saveTimer);
+  const p = state.project;
+  if (p) api.saveProject(p.dir, { clips: p.clips, style: p.style });
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+  state.project = null;
+  show('home');
+  refreshHome();
+};
+$('#btn-open-folder').onclick = () => api.openPath(state.project.dir + '/exports').catch(() => api.openPath(state.project.dir));
+
+// ---------- экспорт ----------
+
+async function exportClips(clips) {
+  if (state.exporting || !clips.length) return;
+  state.exporting = true;
+  updateExportButton();
+  $('#btn-export-one').disabled = true;
+  const p = state.project;
+  let done = 0;
+  let lastPath = null;
+  const off = api.onExportProgress(({ clipId, pct }) => {
+    const bar = $(`.clip[data-id="${clipId}"] .c-prog`);
+    if (bar) { bar.classList.remove('hidden'); $('i', bar).style.width = pct + '%'; }
+  });
+  try {
+    for (const c of clips) {
+      const index = p.clips.indexOf(c);
+      const frames = await R.renderOverlayFrames(c, p.words, p.style);
+      const out = await api.exportClip({ dir: p.dir, clip: c, index, frames, key: 'export:' + p.dir });
+      c.exportedPath = out;
+      lastPath = out;
+      done++;
+      scheduleSave();
+      renderClipList();
+      if (c.id === state.clipId) fillClipForm();
+    }
+    toast(`Готово: экспортировано клипов — ${done}`, 'ok', { label: 'Показать в Finder', fn: () => api.showInFolder(lastPath) });
+  } catch (e) {
+    toast(e.cancelled ? 'Экспорт отменён' : 'Ошибка экспорта:\n' + e.message, 'err');
+  } finally {
+    off();
+    state.exporting = false;
+    $('#btn-export-one').disabled = false;
+    if (state.project) renderClipList();
+  }
+}
+$('#btn-export-all').onclick = () => exportClips(state.project.clips.filter((c) => c.selected));
+$('#btn-export-one').onclick = () => curClip() && exportClips([curClip()]);
+
+// ---------- ИИ ----------
+
+$('#btn-ai').onclick = () => {
+  const s = state.settings;
+  $('#ai-count').value = s.clipCount;
+  $('#ai-min').value = s.minDuration;
+  $('#ai-max').value = s.maxDuration;
+  $('#ai-status').textContent = '';
+  $('#ai-run').disabled = false;
+  $('#ai-append').checked = state.project.clips.length > 0;
+  $('#modal-ai').classList.remove('hidden');
+};
+$('#ai-cancel').onclick = () => $('#modal-ai').classList.add('hidden');
+$('#ai-run').onclick = async () => {
+  const p = state.project;
+  $('#ai-run').disabled = true;
+  $('#ai-status').textContent = 'ИИ читает транскрипт… обычно это занимает 30–90 секунд.';
+  clearTimeout(saveTimer);
+  try {
+    await api.saveProject(p.dir, { clips: p.clips, style: p.style });
+    const minD = Number($('#ai-min').value);
+    const maxD = Number($('#ai-max').value);
+    if (!(maxD > minD)) throw new Error('Максимальная длина должна быть больше минимальной');
+    const clips = await api.findClips(p.dir, {
+      count: Number($('#ai-count').value),
+      minDuration: minD,
+      maxDuration: maxD,
+      hint: $('#ai-hint').value.trim(),
+      append: $('#ai-append').checked,
+    });
+    const before = new Set(p.clips.map((c) => c.id));
+    p.clips = clips;
+    const fresh = clips.find((c) => !before.has(c.id));
+    renderClipList();
+    selectClip(fresh?.id || clips[0]?.id || null);
+    $('#modal-ai').classList.add('hidden');
+    toast(`Найдено новых клипов: ${clips.filter((c) => !before.has(c.id)).length}`, 'ok');
+  } catch (e) {
+    $('#ai-status').textContent = e.message;
+    $('#ai-run').disabled = false;
+  }
+};
+
+// ---------- настройки ----------
+
+let selectedWhisper = null;
+async function openSettings() {
+  [state.settings, state.deps] = await Promise.all([api.getSettings(), api.checkDeps()]);
+  const s = state.settings;
+  $('#set-key').value = '';
+  $('#set-key-state').textContent = s.hasApiKey
+    ? s.apiKeyFromEnv ? 'Используется ключ из переменной ANTHROPIC_API_KEY.' : 'Ключ сохранён в Связке ключей macOS. Оставьте поле пустым, чтобы не менять.'
+    : 'Ключ не задан. Создайте его на console.anthropic.com → API Keys.';
+  $('#set-model').value = s.claudeModel;
+  $('#set-lang').value = s.language;
+  $('#set-count').value = s.clipCount;
+  $('#set-min').value = s.minDuration;
+  $('#set-max').value = s.maxDuration;
+  $('#set-loudnorm').checked = s.loudnorm;
+  $('#set-dir').value = s.outputDir;
+  selectedWhisper = s.whisperModel;
+  renderWhisperList();
+  $('#modal-settings').classList.remove('hidden');
+}
+function renderWhisperList() {
+  const el = $('#set-whisper');
+  el.innerHTML = state.deps.models
+    .map(
+      (m) => `<div class="wm ${m.file === selectedWhisper ? 'on' : ''}" data-file="${m.file}">
+      <input type="radio" name="wm" ${m.file === selectedWhisper ? 'checked' : ''}>
+      <div class="wm-main">${esc(m.label)}<div class="wm-sub">${m.path ? 'скачана' : `не скачана · ${m.sizeMb} МБ`}</div></div>
+      ${m.path ? '' : `<button class="small dl">Скачать</button><div class="bar hidden"><i></i></div>`}</div>`
+    )
+    .join('');
+  $$('.wm', el).forEach((row) => {
+    row.onclick = (e) => {
+      if (e.target.closest('.dl')) return;
+      selectedWhisper = row.dataset.file;
+      renderWhisperList();
+    };
+    const dl = $('.dl', row);
+    if (dl) dl.onclick = async () => {
+      dl.disabled = true;
+      dl.textContent = '…';
+      $('.bar', row).classList.remove('hidden');
+      try {
+        await api.downloadModel(row.dataset.file);
+        state.deps = await api.checkDeps();
+        selectedWhisper = row.dataset.file;
+        renderWhisperList();
+        toast('Модель скачана', 'ok');
+      } catch (er) {
+        toast(er.message, 'err');
+        dl.disabled = false;
+        dl.textContent = 'Скачать';
+      }
+    };
+  });
+}
+api.onModelProgress(({ file, pct }) => {
+  const bar = $(`.wm[data-file="${file}"] .bar i`);
+  if (bar) bar.style.width = pct + '%';
+});
+$('#btn-settings').onclick = openSettings;
+$('#set-cancel').onclick = () => $('#modal-settings').classList.add('hidden');
+$('#set-dir-btn').onclick = async () => {
+  const d = await api.chooseFolder();
+  if (d) $('#set-dir').value = d;
+};
+$('#set-save').onclick = async () => {
+  const patch = {
+    claudeModel: $('#set-model').value,
+    whisperModel: selectedWhisper,
+    language: $('#set-lang').value,
+    clipCount: Math.max(1, Math.min(30, Number($('#set-count').value) || 8)),
+    minDuration: Math.max(5, Number($('#set-min').value) || 20),
+    maxDuration: Math.max(6, Number($('#set-max').value) || 60),
+    loudnorm: $('#set-loudnorm').checked,
+    outputDir: $('#set-dir').value,
+  };
+  if (patch.maxDuration <= patch.minDuration) return toast('Максимальная длина должна быть больше минимальной', 'err');
+  const key = $('#set-key').value.trim();
+  if (key) patch.apiKey = key;
+  try {
+    state.settings = await api.setSettings(patch);
+    $('#modal-settings').classList.add('hidden');
+    toast('Настройки сохранены', 'ok');
+    if ($('#screen-home').classList.contains('active')) refreshHome();
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+};
+
+refreshHome().catch((e) => toast(e.message, 'err'));

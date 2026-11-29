@@ -1,0 +1,50 @@
+{
+  "name": "aiclipper",
+  "productName": "AIClipper",
+  "version": "1.0.0",
+  "description": "Нарезка длинных видео в YouTube Shorts, TikTok и Reels с помощью ИИ",
+  "author": "dissimilatee",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dissimilatee/AIClipper.git"
+  },
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --mac --arm64 --x64 --publish never"
+  },
+  "build": {
+    "appId": "io.github.dissimilatee.aiclipper",
+    "productName": "AIClipper",
+    "artifactName": "${productName}-${version}-${arch}.${ext}",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "buildResources": "build"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.video",
+      "identity": "-",
+      "icon": "build/icon.png",
+      "hardenedRuntime": false
+    },
+    "dmg": {
+      "title": "AIClipper ${version}"
+    }
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  }
+}

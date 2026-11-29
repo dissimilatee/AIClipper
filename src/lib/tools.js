@@ -1,0 +1,85 @@
+// Поиск внешних утилит (ffmpeg, yt-dlp, whisper.cpp) и запуск процессов.
+const { spawn } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+
+// GUI-приложения на macOS не получают PATH из shell, поэтому добавляем пути Homebrew вручную.
+const EXTRA_PATHS = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
+const ENV = {
+  ...process.env,
+  PATH: [...EXTRA_PATHS, ...(process.env.PATH || '').split(':')].filter(Boolean).join(':'),
+};
+
+function findBin(...names) {
+  const dirs = ENV.PATH.split(':');
+  for (const name of names) {
+    for (const d of dirs) {
+      const p = path.join(d, name);
+      try {
+        fs.accessSync(p, fs.constants.X_OK);
+        return p;
+      } catch {}
+    }
+  }
+  return null;
+}
+
+const bins = () => ({
+  ffmpeg: findBin('ffmpeg'),
+  ffprobe: findBin('ffprobe'),
+  ytdlp: findBin('yt-dlp'),
+  whisper: findBin('whisper-cli', 'whisper-cpp'),
+});
+
+// Запущенные процессы по ключу (id проекта / экспорта) — чтобы их можно было отменить.
+const running = new Map();
+
+function run(cmd, args, { key, cwd, onStdout, onStderr } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { cwd, env: ENV });
+    if (key) {
+      if (!running.has(key)) running.set(key, new Set());
+      running.get(key).add(child);
+    }
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => {
+      const s = d.toString();
+      stdout += s;
+      if (stdout.length > 2_000_000) stdout = stdout.slice(-1_000_000);
+      onStdout && onStdout(s);
+    });
+    child.stderr.on('data', (d) => {
+      const s = d.toString();
+      stderr += s;
+      if (stderr.length > 40_000) stderr = stderr.slice(-20_000);
+      onStderr && onStderr(s);
+    });
+    child.on('error', (err) => {
+      if (key) running.get(key)?.delete(child);
+      reject(err);
+    });
+    child.on('close', (code, signal) => {
+      if (key) running.get(key)?.delete(child);
+      if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+        const e = new Error('Отменено');
+        e.cancelled = true;
+        return reject(e);
+      }
+      if (code !== 0) {
+        const tail = stderr.trim().split('\n').slice(-8).join('\n');
+        return reject(new Error(`${path.basename(cmd)} завершился с кодом ${code}:\n${tail}`));
+      }
+      resolve({ stdout, stderr });
+    });
+  });
+}
+
+function cancel(key) {
+  const set = running.get(key);
+  if (!set) return false;
+  for (const child of set) child.kill('SIGTERM');
+  return set.size > 0;
+}
+
+module.exports = { ENV, findBin, bins, run, cancel };

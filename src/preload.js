@@ -1,0 +1,47 @@
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+async function call(channel, ...args) {
+  const r = await ipcRenderer.invoke(channel, ...args);
+  if (!r.ok) {
+    const e = new Error(r.error);
+    e.cancelled = r.cancelled;
+    throw e;
+  }
+  return r.data;
+}
+
+const on = (channel) => (cb) => {
+  const fn = (_e, payload) => cb(payload);
+  ipcRenderer.on(channel, fn);
+  return () => ipcRenderer.removeListener(channel, fn);
+};
+
+contextBridge.exposeInMainWorld('api', {
+  checkDeps: () => call('deps:check'),
+  installDeps: () => call('deps:install'),
+  onDepsLog: on('deps:log'),
+  getSettings: () => call('settings:get'),
+  setSettings: (patch) => call('settings:set', patch),
+  downloadModel: (file) => call('models:download', file),
+  openVideoDialog: () => call('dialog:openVideo'),
+  chooseFolder: () => call('dialog:chooseFolder'),
+  listProjects: () => call('projects:list'),
+  createProject: (source) => call('project:create', source),
+  processProject: (dir) => call('project:process', dir),
+  cancelProject: (dir) => call('project:cancel', dir),
+  loadProject: (dir) => call('project:load', dir),
+  saveProject: (dir, patch) => call('project:save', dir, patch),
+  deleteProject: (dir) => call('project:delete', dir),
+  findClips: (dir, opts) => call('ai:findClips', dir, opts),
+  exportClip: (payload) => call('export:clip', payload),
+  cancelExport: (key) => call('export:cancel', key),
+  showInFolder: (p) => call('shell:show', p),
+  openPath: (p) => call('shell:open', p),
+  openExternal: (url) => call('shell:openExternal', url),
+  // в sandbox-preload нет модуля url, поэтому кодируем путь вручную
+  fileUrl: (p) => 'file://' + p.split('/').map(encodeURIComponent).join('/'),
+  pathForFile: (file) => webUtils.getPathForFile(file),
+  onProgress: on('project:progress'),
+  onExportProgress: on('export:progress'),
+  onModelProgress: on('models:progress'),
+});
