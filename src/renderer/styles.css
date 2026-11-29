@@ -145,6 +145,12 @@ input[type=checkbox] { accent-color: var(--accent); }
 .tab.active { background: var(--panel2); border-color: #3a3f4c; }
 .tab-pane { display: none; }
 .tab-pane.active { display: block; }
+.title-opts { display: flex; flex-direction: column; gap: 4px; margin: -4px 0 6px; }
+.title-opts button { text-align: left; font-size: 12px; padding: 5px 8px; background: transparent; color: var(--muted); }
+.title-opts button.on { color: var(--text); border-color: var(--accent); }
+.ai-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0 10px; }
+.ai-row button.busy { opacity: .6; pointer-events: none; }
+.ai-row button.busy::after { content: " …"; }
 .reason { background: var(--panel); border-radius: 8px; padding: 8px 10px; color: var(--muted); margin: 12px 0; }
 .reason:empty { display: none; }
 #f-exported { margin-top: 10px; }

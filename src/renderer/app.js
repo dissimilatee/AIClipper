@@ -339,6 +339,7 @@ function seek(t) {
 function fillClipForm() {
   const c = curClip();
   $('#f-title').value = c.title || '';
+  renderTitleOptions(c);
   $('#f-show-title').checked = c.showTitle !== false;
   $('#f-start').value = c.start.toFixed(2);
   $('#f-end').value = c.end.toFixed(2);
@@ -431,6 +432,45 @@ $('#f-title').oninput = (e) => {
   if (row) row.textContent = e.target.value || 'Без названия';
 };
 $('#f-show-title').onchange = (e) => updateClip({ showTitle: e.target.checked });
+
+function renderTitleOptions(c) {
+  const el = $('#f-title-opts');
+  const opts = (c.titleOptions || []).filter(Boolean);
+  el.innerHTML = opts.length > 1
+    ? opts.map((t, i) => `<button class="${t === c.title ? 'on' : ''}" data-i="${i}">${esc(t)}</button>`).join('')
+    : '';
+  $$('button', el).forEach((b) => (b.onclick = () => {
+    const t = opts[Number(b.dataset.i)];
+    updateClip({ title: t }, { form: true, list: true });
+  }));
+}
+
+// ИИ-действия для одного клипа: новые заголовки / сократить / сильнее начало.
+$$('.ai-row button').forEach((b) => (b.onclick = async () => {
+  const c = curClip();
+  if (!c) return;
+  const action = b.dataset.ai;
+  $$('.ai-row button').forEach((x) => (x.disabled = true));
+  b.classList.add('busy');
+  try {
+    clearTimeout(saveTimer);
+    await api.saveProject(state.project.dir, { clips: state.project.clips, style: state.project.style });
+    const r = await api.clipAction(state.project.dir, c, action);
+    if (action === 'titles') {
+      const opts = r.titleOptions;
+      updateClip({ titleOptions: opts, title: opts[0] || c.title }, { form: true, list: true });
+      toast('Готово: 3 новых варианта заголовка', 'ok');
+    } else {
+      setBounds(r.start, r.end);
+      toast(r.note || 'Границы клипа обновлены', 'ok');
+    }
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    b.classList.remove('busy');
+    $$('.ai-row button').forEach((x) => (x.disabled = false));
+  }
+}));
 $('#f-start').onchange = (e) => setBounds(Number(e.target.value), curClip().end);
 $('#f-end').onchange = (e) => setBounds(curClip().start, Number(e.target.value));
 $('#f-start-now').onclick = () => setBounds(video.currentTime, curClip().end);
