@@ -89,6 +89,37 @@ async function download(project, emit) {
   emit('download', 0, tr('Подключаюсь к YouTube…'));
   let title = null;
   let file = null;
+  // Видео и звук качаются отдельными файлами: видео ~90% объёма, звук ~10%.
+  const parts = [];
+  let lastEmit = 0;
+  const parse = (chunk) => {
+    for (const raw of chunk.split(/[\r\n]+/)) {
+      const line = raw.trim();
+      if (line.startsWith('TITLE:')) title = line.slice(6).trim();
+      if (line.startsWith('FILE:')) file = line.slice(5).trim();
+      if (!line.startsWith('PRG|')) continue;
+      const [, pctStr, done, total, totalEst, speed, eta, fmt] = line.split('|');
+      const pct = parseFloat(pctStr);
+      if (!Number.isFinite(pct)) continue;
+      if (!parts.includes(fmt)) parts.push(fmt);
+      const idx = parts.indexOf(fmt);
+      const overall = idx === 0 ? pct * 0.9 : 90 + pct * 0.1;
+      const now = Date.now();
+      if (now - lastEmit < 300 && pct < 100) continue;
+      lastEmit = now;
+      const size = (total && !/N\/A/.test(total) ? total : totalEst || '').trim();
+      const msg =
+        pct >= 100
+          ? tr('Обрабатываю файл…')
+          : tr('Скачиваю: {done} из {total} · {speed} · осталось {eta}', {
+              done: (done || '').trim(),
+              total: size || '?',
+              speed: (speed || '').trim(),
+              eta: (eta || '').trim(),
+            });
+      emit('download', Math.min(99, overall), msg);
+    }
+  };
   await run(
     ytdlp,
     [
@@ -100,18 +131,16 @@ async function download(project, emit) {
       '-o', path.join(project.dir, 'source.%(ext)s'),
       '--print', 'before_dl:TITLE:%(title)s',
       '--print', 'after_move:FILE:%(filepath)s',
+      // --print включает «тихий режим» и прячет прогресс — возвращаем его в удобном для разбора виде
+      '--progress',
+      '--progress-template',
+      'download:PRG|%(progress._percent_str)s|%(progress._downloaded_bytes_str)s|%(progress._total_bytes_str)s|%(progress._total_bytes_estimate_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(info.format_id)s',
       project.sourceUrl,
     ],
     {
       key: project.dir,
-      onStdout: (s) => {
-        for (const line of s.split('\n')) {
-          const m = line.match(/\[download\]\s+([\d.]+)%/);
-          if (m) emit('download', Number(m[1]), line.replace('[download]', '').trim());
-          if (line.startsWith('TITLE:')) title = line.slice(6).trim();
-          if (line.startsWith('FILE:')) file = line.slice(5).trim();
-        }
-      },
+      onStdout: (s) => parse(s),
+      onStderr: (s) => parse(s),
     }
   );
   if (!file || !fs.existsSync(file)) {

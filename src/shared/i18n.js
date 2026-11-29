@@ -64,6 +64,8 @@
     'Обработка отменена.': ['Обробку скасовано.', 'Processing cancelled.'],
     'Обработка продолжается в фоне. Когда закончится — придёт уведомление.': ['Обробка триває у фоні. Коли завершиться — прийде сповіщення.', 'Processing continues in the background. You’ll get a notification when it’s done.'],
     'Подключаюсь к YouTube…': ['Підключаюся до YouTube…', 'Connecting to YouTube…'],
+    'Скачиваю: {done} из {total} · {speed} · осталось {eta}': ['Завантажую: {done} з {total} · {speed} · залишилось {eta}', 'Downloading: {done} of {total} · {speed} · {eta} left'],
+    'Обрабатываю файл…': ['Обробляю файл…', 'Processing the file…'],
     'Видео готово': ['Відео готове', 'Video ready'],
     'Читаю параметры видео…': ['Читаю параметри відео…', 'Reading video info…'],
     '{w}×{h}, {d} с': ['{w}×{h}, {d} с', '{w}×{h}, {d} s'],
