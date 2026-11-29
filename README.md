@@ -3,7 +3,7 @@
 <h1 align="center">AIClipper</h1>
 
 <p align="center">Нарезка длинных видео в <b>YouTube Shorts</b>, <b>TikTok</b> и <b>Instagram Reels</b> с помощью ИИ.<br>
-Приложение для macOS: находит лучшие моменты, делает вертикальный кадр 9:16, субтитры и заголовок.</p>
+Приложение для macOS (Apple Silicon): находит лучшие моменты, делает вертикальный кадр 9:16, субтитры и заголовок.</p>
 
 <p align="center"><a href="https://github.com/dissimilatee/AIClipper/releases/latest"><b>⬇︎ Скачать для macOS</b></a></p>
 
@@ -22,11 +22,7 @@
 
 ## Установка
 
-1. Скачайте файл со [страницы релизов](https://github.com/dissimilatee/AIClipper/releases/latest):
-   - **`AIClipper-…-arm64.dmg`** — для Mac на Apple Silicon (M1, M2, M3, M4);
-   - **`AIClipper-…-x64.dmg`** — для Mac на Intel.
-
-   Узнать процессор можно в меню  → «Об этом Mac».
+1. Скачайте **`AIClipper-…-arm64.dmg`** со [страницы релизов](https://github.com/dissimilatee/AIClipper/releases/latest). Приложение работает на Mac с Apple Silicon (M1, M2, M3, M4); Mac на Intel не поддерживаются.
 2. Откройте DMG и перетащите **AIClipper** в «Программы».
 3. **Первый запуск.** Приложение не подписано сертификатом Apple Developer, поэтому macOS его заблокирует. Чтобы открыть:
    - откройте AIClipper, закройте предупреждение, затем перейдите в **Системные настройки → Конфиденциальность и безопасность**, прокрутите вниз и нажмите **«Всё равно открыть»**;
@@ -59,7 +55,7 @@ git clone https://github.com/dissimilatee/AIClipper.git
 cd AIClipper
 npm install
 npm start        # запуск в режиме разработки
-npm run dist     # сборка DMG/ZIP в dist/
+npm run dist     # сборка DMG/ZIP для Apple Silicon в dist/
 ```
 
 Если проект лежит в папке, которая синхронизируется с iCloud (например, «Рабочий стол»), подпись при сборке может упасть с ошибкой `resource fork … not allowed`. Тогда соберите в другую папку: `npx electron-builder --mac -c.directories.output=/tmp/aiclipper-dist`.
@@ -79,7 +75,7 @@ npm run dist     # сборка DMG/ZIP в dist/
 
 ### English
 
-**AIClipper** is a macOS app that turns long videos (files or YouTube links) into vertical clips for Shorts, TikTok and Reels. Speech is transcribed locally with whisper.cpp; Claude picks the best moments; the app renders 1080×1920 clips with animated captions and a hook title. Download the DMG from [Releases](https://github.com/dissimilatee/AIClipper/releases/latest). On first launch, allow the app in System Settings → Privacy & Security, then click «Установить автоматически» to install ffmpeg, yt-dlp and whisper.cpp, and add your Anthropic API key in Settings. The interface is in Russian.
+**AIClipper** is a macOS app (Apple Silicon only) that turns long videos (files or YouTube links) into vertical clips for Shorts, TikTok and Reels. Speech is transcribed locally with whisper.cpp; Claude picks the best moments; the app renders 1080×1920 clips with animated captions and a hook title. Download the DMG from [Releases](https://github.com/dissimilatee/AIClipper/releases/latest). On first launch, allow the app in System Settings → Privacy & Security, then click «Установить автоматически» to install ffmpeg, yt-dlp and whisper.cpp, and add your Anthropic API key in Settings. The interface is in Russian.
 
 ## Лицензия
 
