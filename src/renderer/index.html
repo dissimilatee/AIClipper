@@ -78,12 +78,13 @@
         </div>
         <div id="timeline">
           <div class="tl-track">
+            <canvas id="tl-canvas"></canvas>
             <div class="tl-region"><div class="tl-handle left"></div><div class="tl-handle right"></div></div>
             <div class="tl-playhead"></div>
           </div>
           <div class="tl-labels mono small"><span id="tl-from"></span><span id="tl-to"></span></div>
         </div>
-        <div class="hint small muted">Пробел — пуск/пауза · ←/→ — 1 с · I / O — начало/конец клипа в позиции курсора</div>
+        <div class="hint small muted">Пробел — пуск/пауза · ←/→ — 1 с · I / O — начало/конец клипа · края клипа липнут к словам (⌥ — без прилипания)</div>
       </div>
 
       <aside id="inspector">
@@ -126,7 +127,7 @@
                 <button data-v="strong">Сильно</button>
               </div>
               <label class="chk small"><input type="checkbox" id="f-fillers" /> Убирать «эээ», «ну,», «типа,», «короче,»</label>
-              <div class="small muted">Во вкладке «Текст» вырезанные слова зачёркнуты. ⌥-клик по слову — вырезать или вернуть.</div>
+              <p class="small muted field-note">Во вкладке «Текст» вырезанные слова зачёркнуты. ⌥-клик по слову — вырезать или вернуть.</p>
             </div>
 
             <div class="field">Кадрирование
@@ -315,6 +316,7 @@
 
   <div id="toasts"></div>
   <video id="video" preload="auto" playsinline></video>
+  <video id="thumb-video" preload="auto" playsinline muted></video>
 
   <script src="../shared/tracking.js"></script>
   <script src="../shared/cuts.js"></script>

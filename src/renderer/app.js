@@ -290,15 +290,20 @@ function renderClipList() {
   el.innerHTML = clips
     .map(
       (c, i) => `<div class="clip ${c.id === state.clipId ? 'sel' : ''}" data-id="${c.id}">
+      <canvas class="c-thumb" width="108" height="192"></canvas><div class="c-info">
       <div class="c-top"><input type="checkbox" class="c-sel" ${c.selected ? 'checked' : ''} title="Включить в экспорт">
       <span class="muted small">#${i + 1}</span>${c.score ? `<span class="score ${c.score >= 80 ? 'hi' : ''}">${c.score}</span>` : ''}
       ${c.exportedPath ? '<span class="c-done">✓ экспорт</span>' : ''}</div>
       <div class="c-title">${esc(c.title || 'Без названия')}</div>
       <div class="c-meta"><span class="mono">${fmtTime(c.start, false)}–${fmtTime(c.end, false)}</span><span>${Math.round(getTimeline(c).duration)} с</span></div>
-      <div class="c-prog hidden"><i></i></div></div>`
+      <div class="c-prog hidden"><i></i></div></div></div>`
     )
     .join('');
   $$('.clip', el).forEach((row) => {
+    const c = clips.find((x) => x.id === row.dataset.id);
+    paintThumb(row, c);
+    row.onmouseenter = () => startThumbPreview(row, c);
+    row.onmouseleave = () => stopThumbPreview(row, c);
     row.onclick = (e) => {
       if (e.target.classList.contains('c-sel')) return;
       selectClip(row.dataset.id);
@@ -311,6 +316,86 @@ function renderClipList() {
     };
   });
   updateExportButton();
+}
+
+// ---------- миниатюры клипов ----------
+// Отдельное скрытое видео: по очереди перематываем на кадр каждого клипа и рисуем его в кадрировании 9:16.
+const thumbVideo = $('#thumb-video');
+const thumbCache = new Map(); // key → ImageBitmap
+const thumbQueue = [];
+let thumbBusy = false;
+let hoverThumb = null;
+const thumbKey = (c) => `${c.id}|${c.start}|${c.mode}|${c.cropX}|${c.cropY}|${c.zoom}|${c.splitSwap}|${JSON.stringify(c.split || '')}`;
+
+function paintThumb(row, c) {
+  const cv = $('.c-thumb', row);
+  const bmp = thumbCache.get(thumbKey(c));
+  const x = cv.getContext('2d');
+  if (bmp) x.drawImage(bmp, 0, 0, cv.width, cv.height);
+  else {
+    x.fillStyle = '#111';
+    x.fillRect(0, 0, cv.width, cv.height);
+    if (!thumbQueue.some((q) => q.id === c.id)) thumbQueue.push(c);
+    pumpThumbs();
+  }
+}
+
+function seekThumb(t) {
+  return new Promise((resolve) => {
+    const done = () => { thumbVideo.removeEventListener('seeked', done); resolve(); };
+    thumbVideo.addEventListener('seeked', done);
+    thumbVideo.currentTime = t;
+    setTimeout(done, 3000);
+  });
+}
+
+async function pumpThumbs() {
+  if (thumbBusy || hoverThumb || !state.project) return;
+  const c = thumbQueue.shift();
+  if (!c) return;
+  thumbBusy = true;
+  try {
+    if (thumbVideo.dataset.src !== state.project.sourcePath) {
+      thumbVideo.dataset.src = state.project.sourcePath;
+      thumbVideo.src = api.fileUrl(state.project.sourcePath);
+      await new Promise((r) => { thumbVideo.onloadeddata = r; setTimeout(r, 4000); });
+    }
+    const t = Math.min(c.end - 0.1, c.start + Math.min(1.5, (c.end - c.start) / 3));
+    await seekThumb(t);
+    const off = new OffscreenCanvas(108, 192);
+    R.drawVideo(off.getContext('2d'), 108, 192, thumbVideo, state.project, c, t - c.start);
+    thumbCache.set(thumbKey(c), await createImageBitmap(off));
+    const row = $(`.clip[data-id="${c.id}"]`);
+    if (row) paintThumb(row, c);
+  } catch {}
+  thumbBusy = false;
+  pumpThumbs();
+}
+
+// при наведении миниатюра «оживает»: проигрываем клип без звука прямо в ней
+function startThumbPreview(row, c) {
+  if (!state.project || thumbBusy) return;
+  hoverThumb = { row, c, raf: 0 };
+  const cv = $('.c-thumb', row);
+  const x = cv.getContext('2d');
+  thumbVideo.currentTime = c.start;
+  thumbVideo.playbackRate = 1.5;
+  thumbVideo.play().catch(() => {});
+  const loop = () => {
+    if (!hoverThumb || hoverThumb.c !== c) return;
+    if (thumbVideo.currentTime >= c.end) thumbVideo.currentTime = c.start;
+    if (thumbVideo.readyState >= 2) R.drawVideo(x, cv.width, cv.height, thumbVideo, state.project, c, thumbVideo.currentTime - c.start);
+    hoverThumb.raf = requestAnimationFrame(loop);
+  };
+  loop();
+}
+function stopThumbPreview(row, c) {
+  if (!hoverThumb) return;
+  cancelAnimationFrame(hoverThumb.raf);
+  hoverThumb = null;
+  thumbVideo.pause();
+  paintThumb(row, c);
+  pumpThumbs();
 }
 
 function updateExportButton() {
@@ -733,11 +818,72 @@ function tlWindow(c) {
   return { from, to };
 }
 
+const tlCanvas = $('#tl-canvas');
+let tlKey = '';
+function drawTimelineCanvas(c, from, to) {
+  const r = tlCanvas.getBoundingClientRect();
+  const W = Math.round(r.width * devicePixelRatio);
+  const H = Math.round(r.height * devicePixelRatio);
+  const tl = getTimeline(c);
+  const key = `${W}x${H}|${from}|${to}|${tlCache.key}|${state.wordsVersion || 0}`;
+  if (key === tlKey || !W) return;
+  tlKey = key;
+  tlCanvas.width = W;
+  tlCanvas.height = H;
+  const x = tlCanvas.getContext('2d');
+  const p = state.project;
+  const span = to - from || 1;
+  const X = (t) => ((t - from) / span) * W;
+  x.clearRect(0, 0, W, H);
+  // волна громкости
+  const peaks = p.peaks;
+  if (peaks && peaks.length) {
+    const mid = H * 0.58;
+    x.fillStyle = 'rgba(160,170,190,0.55)';
+    for (let px = 0; px < W; px++) {
+      const a = Math.floor((from + (px / W) * span) * 50);
+      const b = Math.max(a + 1, Math.floor((from + ((px + 1) / W) * span) * 50));
+      let m = 0;
+      for (let i = a; i < b && i < peaks.length; i++) if (peaks[i] > m) m = peaks[i];
+      const h = (m / 255) * H * 0.4;
+      x.fillRect(px, mid - h, 1, h * 2);
+    }
+  }
+  // вырезанные паузы и слова — штриховка
+  if (c.cutPauses) {
+    x.fillStyle = 'rgba(0,0,0,0.55)';
+    let prev = c.start;
+    for (const [a, b] of tl.segs) {
+      if (a > prev) x.fillRect(X(prev), 0, X(a) - X(prev), H);
+      prev = b;
+    }
+    if (c.end > prev) x.fillRect(X(prev), 0, X(c.end) - X(prev), H);
+  }
+  // слова над волной
+  x.font = `${Math.round(10 * devicePixelRatio)}px -apple-system, sans-serif`;
+  x.textBaseline = 'top';
+  let lastRight = -Infinity;
+  for (let i = 0; i < p.words.length; i++) {
+    const w = p.words[i];
+    if (w.e < from || w.s > to) continue;
+    const px = X(w.s);
+    x.fillStyle = 'rgba(255,255,255,0.12)';
+    x.fillRect(px, H * 0.22, 1, H * 0.78);
+    const tw = x.measureText(w.t).width;
+    if (px > lastRight + 4 * devicePixelRatio) {
+      x.fillStyle = tl.cut.has(i) ? 'rgba(255,120,120,0.7)' : 'rgba(230,235,245,0.85)';
+      x.fillText(w.t, px + 2, 3 * devicePixelRatio);
+      lastRight = px + tw + 2;
+    }
+  }
+}
+
 function drawTimeline() {
   const c = curClip();
   if (!c) return;
   const { from, to } = tlWindow(c);
   const span = to - from || 1;
+  drawTimelineCanvas(c, from, to);
   const reg = $('.tl-region');
   reg.style.left = ((c.start - from) / span) * 100 + '%';
   reg.style.width = ((c.end - c.start) / span) * 100 + '%';
@@ -764,10 +910,25 @@ function drawTimeline() {
       seek(timeAt(e.clientX, win));
     }
   });
+  // прилипание края клипа к началу/концу ближайшего слова (в пределах 8 пикселей)
+  const snapTime = (t, side, win, alt) => {
+    if (alt) return t;
+    const r = track.getBoundingClientRect();
+    const tol = (8 / r.width) * (win.to - win.from);
+    let best = t;
+    let bestD = tol;
+    for (const w of state.project.words) {
+      if (w.e < win.from || w.s > win.to) continue;
+      const cand = side === 'start' ? Math.max(0, w.s - 0.08) : w.e + 0.15;
+      const d = Math.abs(cand - t);
+      if (d < bestD) { bestD = d; best = cand; }
+    }
+    return best;
+  };
   track.addEventListener('pointermove', (e) => {
     if (!drag) return;
     const c = curClip();
-    const t = timeAt(e.clientX, drag.win);
+    const t = snapTime(timeAt(e.clientX, drag.win), drag.side, drag.win, e.altKey);
     if (drag.side === 'start') c.start = Math.max(0, Math.min(t, c.end - 0.5));
     else c.end = Math.min(state.project.duration, Math.max(t, c.start + 0.5));
     seek(drag.side === 'start' ? c.start : c.end);
