@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const settings = require('./lib/settings');
@@ -174,12 +174,79 @@ handle('project:create', (source) => {
   return projects.create({ source, outputDir: s.outputDir });
 });
 
-handle('project:process', async (dir) => {
+// ---------- фоновая обработка ----------
+// Обработка идёт в главном процессе и не зависит от экрана: можно уйти в список проектов.
+const jobs = new Map(); // dir → { promise, overall, startedAt }
+const WEIGHTS = { download: 15, probe: 1, audio: 4, transcribe: 60, ai: 15, faces: 5 };
+
+function notify(title, body, dir) {
+  if (!Notification.isSupported()) return;
+  if (win && win.isFocused()) return; // окно перед глазами — хватит сообщения внутри
+  const n = new Notification({ title, body, silent: false });
+  n.on('click', () => {
+    if (!win) return;
+    win.show();
+    win.focus();
+    if (dir) send('open-project', dir);
+  });
+  n.show();
+}
+
+function updateDock() {
+  if (!win || win.isDestroyed()) return;
+  const active = [...jobs.values()];
+  if (exportProgress != null) win.setProgressBar(exportProgress / 100);
+  else if (active.length) win.setProgressBar(Math.min(...active.map((j) => j.overall)) / 100);
+  else win.setProgressBar(-1);
+}
+let exportProgress = null;
+
+handle('project:process', (dir) => {
+  if (jobs.has(dir)) return jobs.get(dir).promise;
   const s = settings.load();
-  const emit = (stage, pct, message) => send('project:progress', { dir, stage, pct, message });
-  const p = await projects.processProject(dir, s, emit);
-  return withWords(p);
+  const p0 = projects.load(dir);
+  const weights = { ...WEIGHTS, download: p0.sourceUrl ? WEIGHTS.download : 0 };
+  const total = Object.values(weights).reduce((a, b) => a + b, 0);
+  const order = Object.keys(WEIGHTS);
+  const job = { overall: 0, startedAt: Date.now(), stagePct: {} };
+  const emit = (stage, pct, message, extra = {}) => {
+    if (pct != null) job.stagePct[stage] = pct;
+    const idx = order.indexOf(stage);
+    let done = 0;
+    order.forEach((st, i) => {
+      if (i < idx) done += weights[st];
+      else if (i === idx) done += (weights[st] * (job.stagePct[st] || 0)) / 100;
+    });
+    job.overall = Math.min(100, (done / total) * 100);
+    const elapsed = (Date.now() - job.startedAt) / 1000;
+    const eta = job.overall > 4 && elapsed > 5 ? (elapsed * (100 - job.overall)) / job.overall : null;
+    send('project:progress', { dir, stage, pct, message, overall: job.overall, eta, ...extra });
+    updateDock();
+  };
+  job.promise = (async () => {
+    try {
+      const p = await projects.processProject(dir, s, emit);
+      notify('Клипы готовы', `${p.name}: найдено клипов — ${p.clips.length}`, dir);
+      return withWords(p);
+    } catch (e) {
+      if (!e.cancelled) notify('Ошибка обработки', `${p0.name}: ${e.message}`, dir);
+      throw e;
+    } finally {
+      jobs.delete(dir);
+      updateDock();
+    }
+  })();
+  jobs.set(dir, job);
+  return job.promise;
 });
+
+handle('jobs:list', () => [...jobs.entries()].map(([dir, j]) => ({ dir, overall: j.overall })));
+
+handle('app:exportProgress', (pct) => {
+  exportProgress = pct;
+  updateDock();
+});
+handle('app:notify', ({ title, body, dir }) => notify(title, body, dir));
 
 handle('project:cancel', (dir) => cancel(dir));
 

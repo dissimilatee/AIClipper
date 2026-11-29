@@ -195,6 +195,15 @@ async function transcribe(project, settings, emit) {
       '-of', outBase, '-t', String(threads), '-pp'],
     {
       key: project.dir,
+      onStdout: (s) => {
+        // строки вида "[00:00:01.230 --> 00:00:01.560]   слово" — показываем текст по мере распознавания
+        const words = [];
+        for (const m of s.matchAll(/\]\s+(.+)/g)) {
+          const t = m[1].trim();
+          if (t && !/^\[.*\]$/.test(t)) words.push(t);
+        }
+        if (words.length) emit('transcribe', null, null, { text: words.join(' ') });
+      },
       onStderr: (s) => {
         const m = s.match(/progress\s*=\s*(\d+)%/g);
         if (m) {

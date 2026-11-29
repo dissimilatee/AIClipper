@@ -45,6 +45,10 @@ contextBridge.exposeInMainWorld('api', {
   pathForFile: (file) => webUtils.getPathForFile(file),
   onProgress: on('project:progress'),
   onMenu: on('menu'),
+  onOpenProject: on('open-project'),
+  listJobs: () => call('jobs:list'),
+  setExportProgress: (pct) => call('app:exportProgress', pct),
+  notify: (payload) => call('app:notify', payload),
   onExportProgress: on('export:progress'),
   onModelProgress: on('models:progress'),
 });

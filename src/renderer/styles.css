@@ -97,7 +97,12 @@ input[type=checkbox] { accent-color: var(--accent); }
 
 /* ----- Обработка ----- */
 .proc-wrap { max-width: 640px; margin: 60px auto; padding: 0 24px; }
-.proc-wrap h2 { margin-bottom: 24px; font-size: 20px; }
+.proc-wrap h2 { margin-bottom: 14px; font-size: 20px; }
+.proc-overall { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; margin-bottom: 22px; }
+.proc-overall .bar { height: 8px; }
+.proc-live { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; margin-bottom: 16px; }
+.proc-live p { margin: 6px 0 0; font-size: 13px; line-height: 1.5; max-height: 4.6em; overflow: hidden; display: flex; flex-direction: column-reverse; }
+.proj .p-prog { width: 90px; }
 #stages { list-style: none; padding: 0; margin: 0 0 20px; display: flex; flex-direction: column; gap: 14px; }
 #stages li { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; opacity: .5; }
 #stages li.active, #stages li.done { opacity: 1; }
@@ -210,3 +215,7 @@ details.fine { margin: 16px 0 6px; border: 1px solid var(--line); border-radius:
 details.fine summary { cursor: pointer; padding: 8px 0; color: var(--muted); font-size: 13px; }
 #transcript span.kw { color: var(--ok); font-weight: 700; }
 .field-note { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+#screen-process { overflow-y: auto; }
+.proc-wrap { margin: 36px auto; }
+#stages { gap: 10px; }
+#stages li { padding: 10px 14px; }

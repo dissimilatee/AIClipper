@@ -38,6 +38,7 @@
   <section id="screen-process" class="screen">
     <div class="proc-wrap">
       <h2 id="proc-title">Обработка</h2>
+      <div class="proc-overall"><div class="bar"><i id="proc-bar"></i></div><span id="proc-eta" class="small muted"></span></div>
       <ol id="stages">
         <li data-stage="download"><div class="st-name">Загрузка видео</div><div class="bar"><i></i></div><div class="st-msg"></div></li>
         <li data-stage="probe"><div class="st-name">Анализ видео</div><div class="bar"><i></i></div><div class="st-msg"></div></li>
@@ -46,8 +47,10 @@
         <li data-stage="ai"><div class="st-name">Поиск лучших моментов (ИИ)</div><div class="bar"><i></i></div><div class="st-msg"></div></li>
         <li data-stage="faces"><div class="st-name">Подбор кадра 9:16 (лица)</div><div class="bar"><i></i></div><div class="st-msg"></div></li>
       </ol>
+      <div id="proc-live" class="proc-live hidden"><div class="small muted">Распознанный текст</div><p id="proc-text"></p></div>
       <div id="proc-error" class="error-box hidden"></div>
       <div class="row gap">
+        <button id="btn-proc-bg" class="ghost">Продолжить в фоне</button>
         <button id="btn-proc-cancel" class="ghost">Отмена</button>
         <button id="btn-proc-retry" class="primary hidden">Повторить</button>
         <button id="btn-proc-home" class="ghost hidden">К проектам</button>

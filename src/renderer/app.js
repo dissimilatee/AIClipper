@@ -147,12 +147,13 @@ async function refreshHome() {
     return;
   }
   const label = { ready: 'готово', error: 'ошибка', processing: 'не завершён', new: 'новый' };
+  for (const j of await api.listJobs()) jobs[j.dir] = { ...(jobs[j.dir] || {}), overall: j.overall };
   el.innerHTML = list
     .map(
       (p) => `<div class="proj" data-dir="${esc(p.dir)}">
         <div class="p-main"><div class="p-name">${esc(p.name)}</div>
         <div class="p-meta">${fmtDur(p.duration)}${p.clips ? ` · клипов: ${p.clips}` : ''} · ${new Date(p.updatedAt).toLocaleString('ru')}</div></div>
-        <span class="badge ${p.status}">${label[p.status] || p.status}</span>
+        <span class="badge ${jobs[p.dir] ? 'processing' : p.status}">${jobs[p.dir] ? `обработка ${Math.round(jobs[p.dir].overall || 0)}%` : label[p.status] || p.status}</span>
         <button class="ghost tiny del" title="Удалить проект">✕</button></div>`
     )
     .join('');
@@ -264,40 +265,82 @@ document.addEventListener('drop', (e) => e.preventDefault());
 let procDir = null;
 const STAGES = ['download', 'probe', 'audio', 'transcribe', 'ai', 'faces'];
 
-api.onProgress(({ dir, stage, pct, message }) => {
+const jobs = {}; // dir → последнее состояние фоновой обработки
+api.onProgress(({ dir, stage, pct, message, overall, eta, text }) => {
+  const job = (jobs[dir] = { ...(jobs[dir] || { text: '' }), stage, overall, eta });
+  if (text) job.text = (job.text + ' ' + text).slice(-600);
+  // строка проекта в списке
+  const row = $(`.proj[data-dir="${CSS.escape(dir)}"] .badge`);
+  if (row) row.textContent = `обработка ${Math.round(overall || 0)}%`;
   if (dir !== procDir) return;
   const idx = STAGES.indexOf(stage);
   $$('#stages li').forEach((li, i) => {
-    if (i < idx) { li.className = 'done'; $('.bar i', li).style.width = '100%'; }
+    if (i < idx) { li.classList.toggle('done', true); li.classList.toggle('active', false); $('.bar i', li).style.width = '100%'; }
   });
   const li = $(`#stages li[data-stage="${stage}"]`);
-  li.className = pct >= 100 ? 'done' : 'active';
-  $('.bar i', li).style.width = Math.max(2, pct) + '%';
+  // этап загрузки показываем, только когда реально качаем с YouTube
+  if (stage === 'download' && pct != null && pct < 100) li.classList.toggle('hidden', false);
+  if (pct != null) {
+    li.classList.toggle('done', pct >= 100);
+    li.classList.toggle('active', pct < 100);
+    $('.bar i', li).style.width = Math.max(2, pct) + '%';
+  }
   if (message) $('.st-msg', li).textContent = message;
+  $('#proc-bar').style.width = (overall || 0) + '%';
+  $('#proc-eta').textContent = `${Math.round(overall || 0)}%` + (eta ? ` · осталось ~${fmtTime(eta, false)}` : '');
+  if (job.text) {
+    $('#proc-live').classList.remove('hidden');
+    $('#proc-text').textContent = job.text.trim();
+  }
 });
+
+api.onOpenProject((dir) => openProject(dir));
 
 async function runProcessing(dir, name) {
   procDir = dir;
   show('process');
   $('#proc-title').textContent = name || 'Обработка';
   $$('#stages li').forEach((li) => { li.className = ''; $('.bar i', li).style.width = '0'; $('.st-msg', li).textContent = ''; });
+  $('#stages li[data-stage="download"]').classList.toggle('hidden', true);
   $('#proc-error').classList.add('hidden');
+  $('#proc-live').classList.add('hidden');
+  $('#proc-bar').style.width = '0';
+  $('#proc-eta').textContent = '';
   $('#btn-proc-retry').classList.add('hidden');
   $('#btn-proc-home').classList.add('hidden');
   $('#btn-proc-cancel').classList.remove('hidden');
+  $('#btn-proc-bg').classList.remove('hidden');
   try {
     const p = await api.processProject(dir);
-    if (procDir !== dir) return;
+    delete jobs[dir];
+    if (procDir !== dir || !$('#screen-process').classList.contains('active')) {
+      // пользователь ушёл с экрана обработки — сообщаем и предлагаем открыть
+      if ($('#screen-home').classList.contains('active')) refreshHome();
+      toast(`Готово: «${p.name}», клипов — ${p.clips.length}`, 'ok', { label: 'Открыть', fn: () => openProject(dir) });
+      return;
+    }
     openEditor(p);
   } catch (e) {
-    if (procDir !== dir) return;
+    delete jobs[dir];
+    if ($('#screen-home').classList.contains('active')) refreshHome();
+    if (procDir !== dir || !$('#screen-process').classList.contains('active')) {
+      if (!e.cancelled) toast(`Ошибка обработки «${name}»:\n${e.message}`, 'err');
+      return;
+    }
     $('#proc-error').textContent = e.cancelled ? 'Обработка отменена.' : e.message;
     $('#proc-error').classList.remove('hidden');
     $('#btn-proc-retry').classList.remove('hidden');
     $('#btn-proc-home').classList.remove('hidden');
     $('#btn-proc-cancel').classList.add('hidden');
+    $('#btn-proc-bg').classList.add('hidden');
   }
 }
+$('#btn-proc-bg').onclick = () => {
+  procDir = null;
+  show('home');
+  refreshHome();
+  toast('Обработка продолжается в фоне. Когда закончится — придёт уведомление.', 'ok');
+};
 $('#btn-proc-cancel').onclick = () => procDir && api.cancelProject(procDir);
 $('#btn-proc-retry').onclick = async () => {
   const p = await api.loadProject(procDir);
@@ -308,8 +351,8 @@ $('#btn-proc-home').onclick = () => { procDir = null; show('home'); refreshHome(
 async function openProject(dir) {
   try {
     const p = await api.loadProject(dir);
-    if (p.status === 'ready') openEditor(p);
-    else runProcessing(dir, p.name);
+    if (p.status === 'ready' && !jobs[dir]) openEditor(p);
+    else runProcessing(dir, p.name); // уже идущая обработка просто подхватывается
   } catch (e) {
     toast(e.message, 'err');
   }
@@ -1140,6 +1183,7 @@ async function exportClips(clips) {
       eta = ` · осталось ~${fmtTime(left, false)}`;
     }
     $('#eb-meta').textContent = `Клип ${Math.min(curIdx + 1, clips.length)} из ${clips.length} · ${Math.round(pct)}%${eta}`;
+    api.setExportProgress(pct);
   };
   const off = api.onExportProgress(({ clipId, pct }) => {
     curPct = pct;
@@ -1169,11 +1213,15 @@ async function exportClips(clips) {
       if (c.id === state.clipId) fillClipForm();
     }
     if (exportQueue.cancelled) toast(`Экспорт остановлен. Готово клипов: ${done}`, 'err');
-    else toast(`Готово: экспортировано клипов — ${done}`, 'ok', { label: 'Показать в Finder', fn: () => api.showInFolder(lastPath) });
+    else {
+      toast(`Готово: экспортировано клипов — ${done}`, 'ok', { label: 'Показать в Finder', fn: () => api.showInFolder(lastPath) });
+      api.notify({ title: 'Экспорт готов', body: `${p.name}: клипов — ${done}`, dir: p.dir });
+    }
   } catch (e) {
     toast(e.cancelled ? `Экспорт остановлен. Готово клипов: ${done}` : 'Ошибка экспорта:\n' + e.message, 'err');
   } finally {
     off();
+    api.setExportProgress(null);
     state.exporting = false;
     bar.classList.add('hidden');
     $('#btn-export-one').disabled = false;
