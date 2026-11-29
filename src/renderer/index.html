@@ -111,6 +111,17 @@
             </div>
             <div id="f-duration" class="small muted"></div>
 
+            <div class="field">Темп
+              <label class="chk"><input type="checkbox" id="f-cut" /> Вырезать паузы и слова-паразиты</label>
+              <div class="seg" id="f-cutlevel">
+                <button data-v="soft">Мягко</button>
+                <button data-v="normal">Нормально</button>
+                <button data-v="strong">Сильно</button>
+              </div>
+              <label class="chk small"><input type="checkbox" id="f-fillers" /> Убирать «эээ», «ну,», «типа,», «короче,»</label>
+              <div class="small muted">Во вкладке «Текст» вырезанные слова зачёркнуты. ⌥-клик по слову — вырезать или вернуть.</div>
+            </div>
+
             <div class="field">Кадрирование
               <div class="seg" id="f-mode">
                 <button data-v="track" title="Кадр сам следует за лицом">Слежение</button>
@@ -269,6 +280,7 @@
   <video id="video" preload="auto" playsinline></video>
 
   <script src="../shared/tracking.js"></script>
+  <script src="../shared/cuts.js"></script>
   <script src="../shared/layout.js"></script>
   <script src="render.js"></script>
   <script src="app.js"></script>

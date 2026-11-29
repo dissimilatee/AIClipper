@@ -217,6 +217,8 @@ ${transcriptText(words)}
       zoom: 1,
       showTitle: true,
       selected: true,
+      cutPauses: true,
+      cutLevel: 'normal',
     });
   }
   clips.sort((a, b) => b.score - a.score);

@@ -185,10 +185,13 @@ async function transcribe(project, settings, emit) {
   if (!fs.existsSync(wav)) await extractAudio(project, emit);
   emit('transcribe', 0, `Распознаю речь (${path.basename(modelPath)})…`);
   const outBase = path.join(project.dir, 'whisper');
+  // DTW даёт точное время каждого токена — по нему ставим слова туда, где они реально звучат.
+  const dtw = dtwPreset(modelPath);
   const threads = Math.max(4, Math.min(8, require('os').cpus().length - 2));
   await run(
     whisper,
-    ['-m', modelPath, '-f', wav, '-l', settings.language || 'auto', '-ml', '1', '-sow', '-oj',
+    ['-m', modelPath, '-f', wav, '-l', settings.language || 'auto', '-ml', '1', '-sow',
+      ...(dtw ? ['-ojf', '-dtw', dtw, '-nfa'] : ['-oj']),
       '-of', outBase, '-t', String(threads), '-pp'],
     {
       key: project.dir,
@@ -209,19 +212,24 @@ async function transcribe(project, settings, emit) {
     if (/^\[.*\]$|^\(.*\)$|^\*.*\*$/.test(text)) continue; // [Музыка], (смех) и т.п.
     const s = seg.offsets.from / 1000;
     const e = seg.offsets.to / 1000;
+    const d = (seg.tokens || [])
+      .filter((t) => !String(t.text).startsWith('[_') && t.t_dtw >= 0 && String(t.text).trim() && !/^[.,!?…:;»")\]]+$/.test(String(t.text).trim()))
+      .map((t) => t.t_dtw / 100);
     // whisper иногда отдаёт пунктуацию отдельным «словом» — приклеиваем к предыдущему
     if (/^[.,!?…:;»")\]]+$/.test(text) && words.length) {
       words[words.length - 1].t += text;
       words[words.length - 1].e = Math.max(words[words.length - 1].e, e);
       continue;
     }
-    words.push({ t: text, s, e: Math.max(e, s + 0.05) });
+    words.push({ t: text, s, e: Math.max(e, s + 0.05), d: d.length ? [d[0], d[d.length - 1]] : null });
   }
   if (!words.length) throw new Error('Речь не распознана. Проверьте, что в видео есть голос.');
   project.language = raw.result?.language || settings.language;
   emit('transcribe', 99, 'Уточняю границы слов…');
   const silences = await detectSilences(wav, project.dir);
-  refineWords(words, silences);
+  if (dtw && words.some((w) => w.d)) alignWords(words, silences, project.duration);
+  else refineWords(words, silences);
+  for (const w of words) delete w.d;
   fs.writeFileSync(path.join(project.dir, 'silences.json'), JSON.stringify(silences));
   await writePeaks(wav, path.join(project.dir, 'peaks.bin'));
   fs.writeFileSync(path.join(project.dir, 'transcript.json'), JSON.stringify(words));
@@ -251,6 +259,72 @@ async function detectSilences(wav, key) {
     }
   }
   return out;
+}
+
+function dtwPreset(modelPath) {
+  const f = path.basename(modelPath);
+  if (/large-v3-turbo/.test(f)) return 'large.v3.turbo';
+  if (/large-v3/.test(f)) return 'large.v3';
+  if (/large-v2/.test(f)) return 'large.v2';
+  if (/medium/.test(f)) return /\.en/.test(f) ? 'medium.en' : 'medium';
+  if (/small/.test(f)) return /\.en/.test(f) ? 'small.en' : 'small';
+  if (/base/.test(f)) return /\.en/.test(f) ? 'base.en' : 'base';
+  if (/tiny/.test(f)) return /\.en/.test(f) ? 'tiny.en' : 'tiny';
+  return null;
+}
+
+// Раскладываем слова по участкам реальной речи (между паузами) по точкам DTW.
+// Внутри участка слова идут встык: конец слова — чуть после его последнего токена.
+function alignWords(words, silences, duration) {
+  const islands = [];
+  let cur = 0;
+  for (const [a, b] of silences) {
+    if (a > cur + 0.02) islands.push([cur, a]);
+    cur = Math.max(cur, b);
+  }
+  if ((duration || Infinity) > cur + 0.02) islands.push([cur, duration || cur + 3600]);
+  if (!islands.length) return refineWords(words, silences);
+  const islandOf = (t) => {
+    let best = 0;
+    let bestD = Infinity;
+    for (let i = 0; i < islands.length; i++) {
+      const [a, b] = islands[i];
+      if (t >= a && t <= b) return i;
+      const dd = t < a ? a - t : t - b;
+      if (dd < bestD) {
+        bestD = dd;
+        best = i;
+      }
+    }
+    return best;
+  };
+  // якорь слова — время его последнего токена; должен идти по возрастанию
+  let lastAnchor = 0;
+  let lastIsland = 0;
+  for (const w of words) {
+    let anchor = w.d ? w.d[1] : (w.s + w.e) / 2;
+    anchor = Math.max(anchor, lastAnchor);
+    lastAnchor = anchor;
+    w._a = anchor;
+    w._i = Math.max(lastIsland, islandOf(anchor));
+    lastIsland = w._i;
+  }
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const [ia, ib] = islands[w._i];
+    const prev = words[i - 1];
+    const next = words[i + 1];
+    w.s = prev && prev._i === w._i ? prev.e : ia;
+    const lastInIsland = !next || next._i !== w._i;
+    w.e = lastInIsland ? ib : Math.min(ib, Math.max(w.s + 0.06, w._a + 0.06));
+    if (w.e <= w.s) w.e = w.s + 0.06;
+  }
+  for (const w of words) {
+    delete w._a;
+    delete w._i;
+    w.s = Math.round(w.s * 1000) / 1000;
+    w.e = Math.round(w.e * 1000) / 1000;
+  }
 }
 
 // whisper растягивает конец слова на следующую паузу. Подрезаем: слово кончается,
@@ -398,4 +472,4 @@ async function processProject(dir, settings, emit) {
   }
 }
 
-module.exports = { frameClips, create, load, save, listAll, processProject, loadWords, saveWords, loadPeaks, loadSilences, isUrl, detectSilences, refineWords };
+module.exports = { alignWords, dtwPreset, frameClips, create, load, save, listAll, processProject, loadWords, saveWords, loadPeaks, loadSilences, isUrl, detectSilences, refineWords };

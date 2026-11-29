@@ -223,7 +223,8 @@ handle('ai:findClips', async (dir, opts) => {
 handle('export:clip', async ({ dir, clip, index, frames, key }) => {
   const s = settings.load();
   const p = projects.load(dir);
-  return exporter.exportClip({ project: p, clip, index, frames, settings: s, key }, (pct) =>
+  const words = projects.loadWords(p) || [];
+  return exporter.exportClip({ project: p, clip, index, frames, settings: s, key, words }, (pct) =>
     send('export:progress', { key, clipId: clip.id, pct })
   );
 });

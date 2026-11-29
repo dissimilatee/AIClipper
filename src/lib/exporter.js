@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 const { bins, run } = require('./tools');
 const Layout = require('../shared/layout');
+const Cuts = require('../shared/cuts');
 
 function safeName(s) {
   return (
@@ -18,30 +19,31 @@ function safeName(s) {
 }
 
 // Граф видео для режима кадрирования. tmp — папка для вспомогательных файлов (sendcmd).
-function videoGraph(project, clip, tmp, duration, fps) {
+function videoGraph(project, clip, tmp, duration, fps, vin = '[0:v]', tl = null) {
   const { OUT_W: W, OUT_H: H } = Layout;
   const L = Layout.compute(project.width, project.height, clip, 0);
+  const srcRel = (t) => (tl ? tl.toSrc(t) - clip.start : t);
   if (L.mode === 'split') {
     const half = H / 2;
     const c = (r) => `crop=${r.sw}:${r.sh}:${r.sx}:${r.sy},scale=${W}:${half}:flags=lanczos`;
-    return `[0:v]split=2[a][b];[a]${c(L.top)}[ta];[b]${c(L.bottom)}[tb];[ta][tb]vstack=inputs=2,setsar=1[base]`;
+    return `${vin}split=2[a][b];[a]${c(L.top)}[ta];[b]${c(L.bottom)}[tb];[ta][tb]vstack=inputs=2,setsar=1[base]`;
   }
   if (L.mode === 'crop' && clip.mode === 'track' && clip.track && clip.track.length > 1) {
     // Окно двигается: на каждый кадр отправляем crop новые x/y (sendcmd).
     const lines = [];
     const step = 1 / fps;
     for (let t = 0; t <= duration + step; t += step) {
-      const r = Layout.compute(project.width, project.height, clip, t);
+      const r = Layout.compute(project.width, project.height, clip, srcRel(t));
       lines.push(`${t.toFixed(4)} crop@trk x ${r.sx}, crop@trk y ${r.sy};`);
     }
     fs.writeFileSync(path.join(tmp, 'track.txt'), lines.join('\n'));
-    return `[0:v]sendcmd=f=track.txt,crop@trk=${L.sw}:${L.sh}:${L.sx}:${L.sy},scale=${W}:${H}:flags=lanczos,setsar=1[base]`;
+    return `${vin}sendcmd=f=track.txt,crop@trk=${L.sw}:${L.sh}:${L.sx}:${L.sy},scale=${W}:${H}:flags=lanczos,setsar=1[base]`;
   }
   if (L.mode === 'crop') {
-    return `[0:v]crop=${L.sw}:${L.sh}:${L.sx}:${L.sy},scale=${W}:${H}:flags=lanczos,setsar=1[base]`;
+    return `${vin}crop=${L.sw}:${L.sh}:${L.sx}:${L.sy},scale=${W}:${H}:flags=lanczos,setsar=1[base]`;
   }
   return [
-    `[0:v]split=2[a][b]`,
+    `${vin}split=2[a][b]`,
     // фон: уменьшаем, размываем и увеличиваем обратно — быстро и мягко
     `[a]scale=${W / 6}:${H / 6}:force_original_aspect_ratio=increase,crop=${W / 6}:${H / 6},gblur=sigma=8,scale=${W}:${H},eq=brightness=-0.07:saturation=1.15[bg]`,
     `[b]scale=${L.fw}:${L.fh}:flags=lanczos[fg]`,
@@ -63,14 +65,39 @@ async function encode(args, key, total, onProgress, cwd) {
   });
 }
 
-async function exportClip({ project, clip, index, frames, settings, key }, onProgress) {
+// Склейка оставленных кусков (джамп-каты): trim/atrim по каждому куску и concat.
+// Короткие фейды звука на стыках убирают щелчки.
+function concatGraph(segs, clipStart, hasAudio) {
+  const n = segs.length;
+  const parts = [`[0:v]split=${n}${segs.map((_, i) => `[vs${i}]`).join('')}`];
+  if (hasAudio) parts.push(`[0:a]asplit=${n}${segs.map((_, i) => `[as${i}]`).join('')}`);
+  let pairs = '';
+  segs.forEach(([a, b], i) => {
+    const s = (a - clipStart).toFixed(3);
+    const e = (b - clipStart).toFixed(3);
+    const len = b - a;
+    parts.push(`[vs${i}]trim=start=${s}:end=${e},setpts=PTS-STARTPTS[v${i}]`);
+    if (hasAudio) {
+      const f = Math.min(0.015, len / 4).toFixed(3);
+      parts.push(`[as${i}]atrim=start=${s}:end=${e},asetpts=PTS-STARTPTS,afade=t=in:d=${f},afade=t=out:st=${(len - f).toFixed(3)}:d=${f}[a${i}]`);
+      pairs += `[v${i}][a${i}]`;
+    } else pairs += `[v${i}]`;
+  });
+  parts.push(`${pairs}concat=n=${n}:v=1:a=${hasAudio ? 1 : 0}[vcat]${hasAudio ? '[acat]' : ''}`);
+  return parts.join(';');
+}
+
+async function exportClip({ project, clip, index, frames, settings, key, words }, onProgress) {
   const { ffmpeg } = bins();
   if (!ffmpeg) throw new Error('Не найден ffmpeg. Установите: brew install ffmpeg');
   const exportsDir = path.join(project.dir, 'exports');
   fs.mkdirSync(exportsDir, { recursive: true });
   const base = `${String(index + 1).padStart(2, '0')} ${safeName(clip.title)}`;
   const outPath = path.join(exportsDir, base + '.mp4');
-  const duration = clip.end - clip.start;
+  const span = clip.end - clip.start;
+  const tl = Cuts.timeline(clip, words || []);
+  const jump = tl.segs.length > 1 || Math.abs(tl.duration - span) > 0.05;
+  const duration = tl.duration;
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'clipping-'));
   try {
@@ -89,18 +116,31 @@ async function exportClip({ project, clip, index, frames, settings, key }, onPro
     }
 
     const fps = Math.min(60, Math.max(24, Math.round(project.fps || 30)));
-    let graph = videoGraph(project, clip, tmp, duration, fps);
+    let graph;
+    let audioOut = null;
+    if (jump) {
+      graph = concatGraph(tl.segs, clip.start, project.hasAudio) + ';' + videoGraph(project, clip, tmp, duration, fps, '[vcat]', tl);
+      if (project.hasAudio) {
+        graph += settings.loudnorm ? ';[acat]loudnorm=I=-14:TP=-1.5:LRA=11[aout]' : ';[acat]anull[aout]';
+        audioOut = '[aout]';
+      }
+    } else {
+      graph = videoGraph(project, clip, tmp, duration, fps);
+    }
     if (hasOverlay) {
       graph += `;[1:v]format=rgba,setpts=PTS-STARTPTS[ov];[base][ov]overlay=0:0:eof_action=pass:format=auto,format=yuv420p[v]`;
     } else {
       graph += `;[base]format=yuv420p[v]`;
     }
-    const input = ['-y', '-hide_banner', '-nostats', '-ss', clip.start.toFixed(3), '-t', duration.toFixed(3), '-i', project.sourcePath];
+    const input = ['-y', '-hide_banner', '-nostats', '-ss', clip.start.toFixed(3), '-t', span.toFixed(3), '-i', project.sourcePath];
     if (hasOverlay) input.push('-f', 'concat', '-safe', '0', '-i', path.join(tmp, 'overlay.txt'));
     const common = ['-filter_complex', graph, '-map', '[v]'];
     if (project.hasAudio) {
-      common.push('-map', '0:a:0?');
-      if (settings.loudnorm) common.push('-af', 'loudnorm=I=-14:TP=-1.5:LRA=11');
+      if (audioOut) common.push('-map', audioOut);
+      else {
+        common.push('-map', '0:a:0?');
+        if (settings.loudnorm) common.push('-af', 'loudnorm=I=-14:TP=-1.5:LRA=11');
+      }
       common.push('-c:a', 'aac', '-b:a', '192k', '-ar', '48000');
     }
     common.push('-r', String(fps), '-t', duration.toFixed(3), '-movflags', '+faststart', '-progress', 'pipe:1');

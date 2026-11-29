@@ -153,6 +153,9 @@ input[type=checkbox] { accent-color: var(--accent); }
 #transcript span { padding: 1px 2px; border-radius: 4px; cursor: pointer; }
 #transcript span:hover { background: var(--panel2); }
 #transcript span.cur { background: var(--accent); color: #fff; }
+#transcript span.cut { text-decoration: line-through; opacity: .45; }
+#transcript span.gap { color: var(--muted); font-size: 11px; cursor: default; }
+#f-cutlevel { margin: 6px 0; }
 #transcript span[contenteditable=true] { background: #fff; color: #000; outline: none; }
 
 /* ----- Модалки ----- */

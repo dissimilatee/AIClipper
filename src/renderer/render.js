@@ -28,11 +28,17 @@
   // ---------- Субтитры ----------
 
   // Слова клипа во времени клипа (0 = начало клипа).
-  function clipWords(words, clip) {
+  // Слова клипа во времени готового клипа (0 = начало клипа, вырезанные куски учтены).
+  function clipWords(words, clip, tl) {
+    tl = tl || window.ClipCuts.timeline(clip, words);
     const out = [];
-    for (const w of words) {
-      if (w.e <= clip.start || w.s >= clip.end) continue;
-      out.push({ t: w.t, s: Math.max(0, w.s - clip.start), e: Math.min(clip.end, w.e) - clip.start });
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      if (w.e <= clip.start || w.s >= clip.end || tl.cut.has(i)) continue;
+      const s = tl.toOut(Math.max(clip.start, w.s), true);
+      const e = tl.toOut(Math.min(clip.end, w.e), true);
+      if (e - s < 0.02) continue;
+      out.push({ t: w.t, s, e, i });
     }
     return out;
   }
@@ -242,8 +248,9 @@
 
   // Режем клип на интервалы, внутри которых оверлей не меняется, и рисуем по PNG на интервал.
   async function renderOverlayFrames(clip, words, style) {
-    const duration = clip.end - clip.start;
-    const cw = clipWords(words, clip);
+    const tl = window.ClipCuts.timeline(clip, words);
+    const duration = tl.duration;
+    const cw = clipWords(words, clip, tl);
     const groups = captionGroups(cw, style);
     const cuts = new Set([0, duration]);
     if (clip.showTitle && clip.title && style.titleMode !== 'always') cuts.add(Math.min(style.titleSeconds, duration));

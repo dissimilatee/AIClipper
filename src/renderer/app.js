@@ -260,11 +260,20 @@ function openEditor(p) {
   selectClip(state.clipId);
 }
 
+// Монтаж клипа (какие куски остаются после вырезания пауз) — кэшируется по параметрам клипа.
+let tlCache = { key: '', tl: null };
+function getTimeline(clip) {
+  const key = `${clip.id}|${clip.start}|${clip.end}|${clip.cutPauses}|${clip.cutLevel}|${clip.cutFillers}|${JSON.stringify(clip.wordCuts || {})}|${state.wordsVersion || 0}`;
+  if (tlCache.key !== key) tlCache = { key, tl: ClipCuts.timeline(clip, state.project.words) };
+  return tlCache.tl;
+}
+
 function getGroups(clip) {
   const st = style();
-  const key = `${clip.id}|${clip.start}|${clip.end}|${st.wordsPerLine}|${state.wordsVersion || 0}`;
+  const tl = getTimeline(clip);
+  const key = `${tlCache.key}|${st.wordsPerLine}`;
   if (groupsCache.key !== key) {
-    groupsCache = { key, groups: R.captionGroups(R.clipWords(state.project.words, clip), st) };
+    groupsCache = { key, groups: R.captionGroups(R.clipWords(state.project.words, clip, tl), st) };
   }
   return groupsCache.groups;
 }
@@ -283,7 +292,7 @@ function renderClipList() {
       <span class="muted small">#${i + 1}</span>${c.score ? `<span class="score ${c.score >= 80 ? 'hi' : ''}">${c.score}</span>` : ''}
       ${c.exportedPath ? '<span class="c-done">✓ экспорт</span>' : ''}</div>
       <div class="c-title">${esc(c.title || 'Без названия')}</div>
-      <div class="c-meta"><span class="mono">${fmtTime(c.start, false)}–${fmtTime(c.end, false)}</span><span>${Math.round(c.end - c.start)} с</span></div>
+      <div class="c-meta"><span class="mono">${fmtTime(c.start, false)}–${fmtTime(c.end, false)}</span><span>${Math.round(getTimeline(c).duration)} с</span></div>
       <div class="c-prog hidden"><i></i></div></div>`
     )
     .join('');
@@ -331,7 +340,16 @@ function fillClipForm() {
   $('#f-show-title').checked = c.showTitle !== false;
   $('#f-start').value = c.start.toFixed(2);
   $('#f-end').value = c.end.toFixed(2);
-  $('#f-duration').textContent = `Длительность: ${(c.end - c.start).toFixed(1)} с`;
+  const tl = getTimeline(c);
+  const raw = c.end - c.start;
+  $('#f-duration').textContent = c.cutPauses && tl.duration < raw - 0.05
+    ? `Длительность: ${raw.toFixed(1)} с → после вырезания пауз ${tl.duration.toFixed(1)} с`
+    : `Длительность: ${raw.toFixed(1)} с`;
+  $('#f-cut').checked = Boolean(c.cutPauses);
+  $('#f-fillers').checked = c.cutFillers !== false;
+  $$('#f-cutlevel button').forEach((b) => b.classList.toggle('on', b.dataset.v === (c.cutLevel || 'normal')));
+  $('#f-cutlevel').classList.toggle('hidden', !c.cutPauses);
+  $('#f-fillers').closest('label').classList.toggle('hidden', !c.cutPauses);
   $$('#f-mode button').forEach((b) => b.classList.toggle('on', b.dataset.v === (c.mode || 'crop')));
   $('#f-mode-note').textContent = modeNote(c);
   const showXY = c.mode === 'crop' || c.mode === 'blur';
@@ -431,6 +449,9 @@ $('#f-zoom').oninput = (e) => {
   if (curClip().mode === 'track') scheduleReframe(curClip());
 };
 $('#f-caption').oninput = (e) => updateClip({ caption: e.target.value });
+$('#f-cut').onchange = (e) => { updateClip({ cutPauses: e.target.checked }, { form: true, list: true }); renderTranscript(); };
+$('#f-fillers').onchange = (e) => { updateClip({ cutFillers: e.target.checked }, { form: true, list: true }); renderTranscript(); };
+$$('#f-cutlevel button').forEach((b) => (b.onclick = () => { updateClip({ cutLevel: b.dataset.v }, { form: true, list: true }); renderTranscript(); }));
 $('#f-tags').oninput = (e) => updateClip({ hashtags: e.target.value.split(/[\s,]+/).map((h) => h.replace(/^#/, '')).filter(Boolean) });
 $('#btn-delete-clip').onclick = () => {
   const p = state.project;
@@ -450,6 +471,7 @@ $('#btn-add-clip').onclick = () => {
     end: Math.round(Math.min(p.duration, t + 30) * 100) / 100,
     title: 'Новый клип', caption: '', hashtags: [], score: 0, reason: '',
     mode: 'auto', cropX: 0.5, cropY: 0.5, zoom: 1, showTitle: true, selected: true,
+    cutPauses: true, cutLevel: 'normal',
   };
   p.clips.push(c);
   scheduleSave();
@@ -493,15 +515,26 @@ function renderTranscript() {
   if (!c) { el.innerHTML = ''; return; }
   const words = state.project.words;
   const html = [];
+  const tl = getTimeline(c);
   words.forEach((w, i) => {
     if (w.e <= c.start || w.s >= c.end) return;
-    html.push(`<span data-i="${i}">${esc(w.t)}</span>`);
+    html.push(`<span data-i="${i}" class="${tl.cut.has(i) ? 'cut' : ''}">${esc(w.t)}</span>`);
   });
   el.innerHTML = html.join(' ') || '<span class="muted">В этом отрезке нет речи</span>';
 }
 $('#transcript').addEventListener('click', (e) => {
   const sp = e.target.closest('span[data-i]');
   if (!sp || sp.isContentEditable) return;
+  if (e.altKey) {
+    // ⌥-клик: вырезать слово или вернуть его
+    const c = curClip();
+    const i = Number(sp.dataset.i);
+    const isCut = getTimeline(c).cut.has(i);
+    const wordCuts = { ...(c.wordCuts || {}), [i]: isCut ? 'keep' : 'cut' };
+    updateClip({ wordCuts, cutPauses: true }, { form: true });
+    renderTranscript();
+    return;
+  }
   seek(state.project.words[Number(sp.dataset.i)].s);
 });
 $('#transcript').addEventListener('dblclick', (e) => {
@@ -613,19 +646,25 @@ function frame() {
     ctx.fillRect(0, 0, W, H);
     return;
   }
-  if (!video.paused && video.currentTime >= c.end) {
-    if ($('#chk-loop').checked) seek(c.start);
-    else { video.pause(); seek(c.end); }
+  const tl = getTimeline(c);
+  if (!video.paused) {
+    // перескакиваем вырезанные паузы, как в готовом клипе
+    const next = tl.nextKept(video.currentTime);
+    if (next === null || video.currentTime >= c.end) {
+      if ($('#chk-loop').checked) seek(tl.segs[0][0]);
+      else { video.pause(); seek(c.end); }
+    } else if (next > video.currentTime + 0.03) seek(next);
   }
-  const t = video.currentTime - c.start;
-  if (video.readyState >= 2) R.drawVideo(ctx, W, H, video, p, c, t);
+  const srcT = video.currentTime - c.start;
+  if (video.readyState >= 2) R.drawVideo(ctx, W, H, video, p, c, srcT);
   const groups = getGroups(c);
   const st = style();
-  if (t >= 0 && t <= c.end - c.start) {
-    R.drawOverlay(ctx, W, H, { clip: c, groups, style: st, state: R.stateAt(groups, c, st, t, c.end - c.start) });
+  const t = tl.toOut(video.currentTime, true);
+  if (srcT >= 0 && srcT <= c.end - c.start) {
+    R.drawOverlay(ctx, W, H, { clip: c, groups, style: st, state: R.stateAt(groups, c, st, t, tl.duration) });
   }
   if (st.safeZones) R.drawSafeZones(ctx, W, H);
-  $('#time').textContent = `${fmtTime(Math.max(0, t))} / ${fmtTime(c.end - c.start)}`;
+  $('#time').textContent = `${fmtTime(Math.max(0, t))} / ${fmtTime(tl.duration)}`;
   drawTimeline();
   highlightTranscript();
 }
