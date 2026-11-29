@@ -5,6 +5,8 @@ const os = require('os');
 const { app, safeStorage } = require('electron');
 
 const DEFAULTS = {
+  aiProvider: 'subscription', // subscription (Claude Pro через Claude Code) | api
+  aiTextLanguage: 'auto', // auto | ru | uk | en — язык заголовков и описаний от ИИ
   claudeModel: 'claude-opus-5-5',
   whisperModel: 'ggml-large-v3-turbo-q5_0.bin',
   language: 'auto',

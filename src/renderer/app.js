@@ -63,7 +63,7 @@ const style = () => state.project.style;
 // ---------- главный экран ----------
 
 async function refreshHome() {
-  [state.settings, state.deps] = await Promise.all([api.getSettings(), api.checkDeps()]);
+  [state.settings, state.deps, state.claude] = await Promise.all([api.getSettings(), api.checkDeps(), api.claudeStatus()]);
   renderDeps();
   const list = await api.listProjects();
   const el = $('#project-list');
@@ -112,8 +112,11 @@ function renderDeps() {
   if (!d.models.some((m) => m.path)) {
     out.push(`<div class="warn-box">Не скачана модель распознавания речи Whisper.<br><button class="small" data-open-settings>Открыть настройки</button></div>`);
   }
-  if (!s.hasApiKey) {
-    out.push(`<div class="warn-box">Не задан API-ключ Anthropic — без него ИИ не сможет искать моменты. Ключ создаётся на console.anthropic.com.<br><button class="small" data-open-settings>Указать ключ</button></div>`);
+  if (s.aiProvider === 'api' && !s.hasApiKey) {
+    out.push(`<div class="warn-box">Не задан API-ключ Anthropic — без него ИИ не сможет искать моменты.<br><button class="small" data-open-settings>Указать ключ</button></div>`);
+  }
+  if (s.aiProvider !== 'api' && state.claude && !state.claude.loggedIn) {
+    out.push(`<div class="warn-box">Claude не подключён — без него ИИ не сможет искать моменты. Используется ваша подписка Claude Pro, отдельно платить не нужно.<br><button class="small primary" data-open-settings>Подключить Claude</button></div>`);
   }
   $('#deps-warn').innerHTML = out.join('');
   $('#deps-recheck') && ($('#deps-recheck').onclick = refreshHome);
@@ -712,14 +715,79 @@ $('#ai-run').onclick = async () => {
 // ---------- настройки ----------
 
 let selectedWhisper = null;
+let selectedProvider = 'subscription';
+let claudePoll = null;
+
+function renderProvider() {
+  $$('#set-provider button').forEach((b) => b.classList.toggle('on', b.dataset.v === selectedProvider));
+  $('#set-sub-box').classList.toggle('hidden', selectedProvider !== 'subscription');
+  $('#set-key-box').classList.toggle('hidden', selectedProvider !== 'api');
+}
+$$('#set-provider button').forEach((b) => (b.onclick = () => { selectedProvider = b.dataset.v; renderProvider(); }));
+
+async function refreshClaudeStatus() {
+  const el = $('#set-sub-state');
+  const st = await api.claudeStatus();
+  state.claude = st;
+  const btn = $('#set-sub-connect');
+  if (st.loggedIn) {
+    const plan = st.plan ? `Claude ${st.plan.charAt(0).toUpperCase() + st.plan.slice(1)}` : 'аккаунт Claude';
+    const viaApi = st.authMethod && st.authMethod !== 'claude.ai';
+    el.innerHTML = viaApi
+      ? `<span class="err-text">⚠︎ Claude Code вошёл через API-аккаунт (оплата за токены), а не по подписке.</span> Нажмите «Переподключить» и войдите аккаунтом с подпиской.`
+      : `<span class="ok-text">✓ Подключено:</span> ${esc(plan)}${st.email ? ' · ' + esc(st.email) : ''}`;
+    btn.textContent = 'Переподключить';
+    btn.classList.remove('primary');
+    clearInterval(claudePoll);
+    claudePoll = null;
+  } else {
+    el.innerHTML = st.installed
+      ? '<span class="err-text">Не подключено.</span> Нажмите кнопку — откроется вход в Claude в браузере.'
+      : '<span class="err-text">Не подключено.</span> Нажмите кнопку — установится Claude Code и откроется вход.';
+    btn.textContent = 'Подключить Claude';
+    btn.classList.add('primary');
+  }
+  return st;
+}
+
+$('#set-sub-refresh').onclick = refreshClaudeStatus;
+$('#set-sub-connect').onclick = async () => {
+  const btn = $('#set-sub-connect');
+  const log = $('#set-sub-log');
+  btn.disabled = true;
+  log.textContent = '';
+  const off = api.onDepsLog((t) => { log.classList.remove('hidden'); log.textContent = (log.textContent + t).slice(-3000); });
+  try {
+    const st = await api.connectClaude();
+    if (st.terminal) {
+      toast('Открыт Терминал: войдите в Claude в браузере. Статус обновится сам.', 'ok');
+      clearInterval(claudePoll);
+      let n = 0;
+      claudePoll = setInterval(async () => {
+        const s2 = await refreshClaudeStatus();
+        if (s2.loggedIn || ++n > 100 || $('#modal-settings').classList.contains('hidden')) { clearInterval(claudePoll); claudePoll = null; }
+      }, 3000);
+    }
+    await refreshClaudeStatus();
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    off();
+    btn.disabled = false;
+  }
+};
 async function openSettings() {
   [state.settings, state.deps] = await Promise.all([api.getSettings(), api.checkDeps()]);
   const s = state.settings;
+  selectedProvider = s.aiProvider || 'subscription';
+  renderProvider();
+  refreshClaudeStatus();
   $('#set-key').value = '';
   $('#set-key-state').textContent = s.hasApiKey
     ? s.apiKeyFromEnv ? 'Используется ключ из переменной ANTHROPIC_API_KEY.' : 'Ключ сохранён в Связке ключей macOS. Оставьте поле пустым, чтобы не менять.'
-    : 'Ключ не задан. Создайте его на console.anthropic.com → API Keys.';
+    : 'Ключ не задан. Создайте его на console.anthropic.com → API Keys. Оплата за токены отдельно от подписки.';
   $('#set-model').value = s.claudeModel;
+  $('#set-ailang').value = s.aiTextLanguage || 'auto';
   $('#set-lang').value = s.language;
   $('#set-count').value = s.clipCount;
   $('#set-min').value = s.minDuration;
@@ -777,6 +845,8 @@ $('#set-dir-btn').onclick = async () => {
 };
 $('#set-save').onclick = async () => {
   const patch = {
+    aiProvider: selectedProvider,
+    aiTextLanguage: $('#set-ailang').value,
     claudeModel: $('#set-model').value,
     whisperModel: selectedWhisper,
     language: $('#set-lang').value,

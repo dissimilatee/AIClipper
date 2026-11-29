@@ -91,6 +91,47 @@ brew install ${formulas.join(' ')} && echo && echo "Готово! Верните
   return { done: false, terminal: true };
 });
 
+// ---------- Подключение Claude по подписке ----------
+
+handle('claude:status', () => ai.claudeStatus());
+
+function writeCommand(name, body) {
+  const script = path.join(app.getPath('userData'), name);
+  fs.mkdirSync(path.dirname(script), { recursive: true });
+  fs.writeFileSync(script, `#!/bin/bash\nunset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL\nexport PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"\n${body}\n`, { mode: 0o755 });
+  return script;
+}
+
+// Ставит Claude Code (если его нет) и открывает вход аккаунтом Claude в Терминале.
+handle('claude:connect', async () => {
+  let st = await ai.claudeStatus();
+  if (!st.installed) {
+    const npm = findBin('npm');
+    if (npm) {
+      send('deps:log', 'Устанавливаю Claude Code…\n');
+      await run(npm, ['install', '-g', '@anthropic-ai/claude-code'], {
+        key: 'claude-install',
+        onStdout: (s) => send('deps:log', s),
+        onStderr: (s) => send('deps:log', s),
+      });
+      st = await ai.claudeStatus();
+    }
+  }
+  if (st.loggedIn) return st;
+  const body = st.installed
+    ? `echo "=== Вход в Claude ==="\necho "Откроется браузер: войдите аккаунтом с подпиской Claude Pro."\nclaude auth login --claudeai && echo && echo "Готово! Вернитесь в AIClipper."`
+    : `echo "=== Установка Claude Code ==="\ncurl -fsSL https://claude.ai/install.sh | bash || exit 1\necho "=== Вход в Claude ==="\nclaude auth login --claudeai && echo && echo "Готово! Вернитесь в AIClipper."`;
+  await shell.openPath(writeCommand('connect-claude.command', body));
+  return { ...st, terminal: true };
+});
+
+handle('ai:clipAction', async (dir, clip, action) => {
+  const s = settings.load();
+  const p = projects.load(dir);
+  const words = projects.loadWords(p);
+  return ai.clipAction({ project: p, words, clip, action, settings: s, key: 'ai:' + dir });
+});
+
 handle('settings:get', () => settings.load());
 handle('settings:set', (patch) => settings.save(patch));
 
@@ -159,7 +200,7 @@ handle('ai:findClips', async (dir, opts) => {
   const p = projects.load(dir);
   const words = projects.loadWords(p);
   if (!words) throw new Error('Нет транскрипта');
-  p.clips = await ai.findClips({ project: p, words, settings: s, ...opts });
+  p.clips = await ai.findClips({ project: p, words, settings: s, key: 'ai:' + dir, ...opts });
   projects.save(p);
   return p.clips;
 });

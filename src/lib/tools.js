@@ -4,7 +4,11 @@ const fs = require('fs');
 const path = require('path');
 
 // GUI-приложения на macOS не получают PATH из shell, поэтому добавляем пути Homebrew вручную.
-const EXTRA_PATHS = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
+const HOME = require('os').homedir();
+const EXTRA_PATHS = [
+  '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin',
+  path.join(HOME, '.local', 'bin'), path.join(HOME, '.claude', 'local'), path.join(HOME, '.npm-global', 'bin'),
+];
 const ENV = {
   ...process.env,
   PATH: [...EXTRA_PATHS, ...(process.env.PATH || '').split(':')].filter(Boolean).join(':'),
@@ -29,14 +33,19 @@ const bins = () => ({
   ffprobe: findBin('ffprobe'),
   ytdlp: findBin('yt-dlp'),
   whisper: findBin('whisper-cli', 'whisper-cpp'),
+  claude: findBin('claude'),
 });
 
 // Запущенные процессы по ключу (id проекта / экспорта) — чтобы их можно было отменить.
 const running = new Map();
 
-function run(cmd, args, { key, cwd, onStdout, onStderr } = {}) {
+function run(cmd, args, { key, cwd, env, input, onStdout, onStderr, allowFail } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { cwd, env: ENV });
+    const child = spawn(cmd, args, { cwd, env: env || ENV });
+    if (input != null) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
+    }
     if (key) {
       if (!running.has(key)) running.set(key, new Set());
       running.get(key).add(child);
@@ -66,11 +75,11 @@ function run(cmd, args, { key, cwd, onStdout, onStderr } = {}) {
         e.cancelled = true;
         return reject(e);
       }
-      if (code !== 0) {
+      if (code !== 0 && !allowFail) {
         const tail = stderr.trim().split('\n').slice(-8).join('\n');
         return reject(new Error(`${path.basename(cmd)} завершился с кодом ${code}:\n${tail}`));
       }
-      resolve({ stdout, stderr });
+      resolve({ stdout, stderr, code });
     });
   });
 }

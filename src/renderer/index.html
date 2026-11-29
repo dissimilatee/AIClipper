@@ -182,15 +182,32 @@
   <div id="modal-settings" class="modal hidden">
     <div class="modal-card">
       <h2>Настройки</h2>
-      <label class="field">API-ключ Anthropic (Claude)
+      <div class="field">Как подключать ИИ (Claude)
+        <div class="seg" id="set-provider">
+          <button data-v="subscription">Подписка Claude Pro</button>
+          <button data-v="api">API-ключ</button>
+        </div>
+      </div>
+      <div id="set-sub-box" class="sub-box">
+        <div id="set-sub-state" class="small"></div>
+        <div class="row gap"><button id="set-sub-connect" class="small primary">Подключить Claude</button><button id="set-sub-refresh" class="small ghost">Проверить</button></div>
+        <pre id="set-sub-log" class="deps-log hidden"></pre>
+        <p class="small muted">Запросы идут в лимиты вашей подписки (общие с чатом claude.ai), отдельно ничего не оплачивается. Подходит для личного использования.</p>
+      </div>
+      <label class="field" id="set-key-box">API-ключ Anthropic
         <input id="set-key" type="password" placeholder="sk-ant-…" autocomplete="off" />
         <span id="set-key-state" class="small muted"></span>
       </label>
       <label class="field">Модель Claude
         <select id="set-model">
           <option value="claude-opus-5-5">Claude Opus 5.5 — лучшее качество (по умолчанию)</option>
-          <option value="claude-sonnet-5-5">Claude Sonnet 5.5 — быстрее и дешевле</option>
-          <option value="claude-haiku-5-5">Claude Haiku 5.5 — самая дешёвая</option>
+          <option value="claude-sonnet-5-5">Claude Sonnet 5.5 — быстрее, меньше тратит лимит</option>
+          <option value="claude-haiku-5-5">Claude Haiku 5.5 — самая быстрая</option>
+        </select>
+      </label>
+      <label class="field">Язык заголовков и описаний от ИИ
+        <select id="set-ailang">
+          <option value="auto">Как в видео</option><option value="ru">Русский</option><option value="uk">Українська</option><option value="en">English</option>
         </select>
       </label>
       <div class="field">Модель распознавания речи (Whisper)

@@ -172,3 +172,8 @@ input[type=checkbox] { accent-color: var(--accent); }
 #video { position: fixed; width: 2px; height: 2px; opacity: 0; pointer-events: none; left: 0; top: 0; }
 .warn-box .row { margin-top: 8px; }
 .deps-log { max-height: 160px; overflow: auto; background: rgba(0,0,0,.4); color: #cfd3dc; font: 11px/1.4 "SF Mono", Menlo, monospace; padding: 8px; border-radius: 6px; margin: 8px 0 0; white-space: pre-wrap; }
+.sub-box { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 4px 0 8px; }
+.sub-box .row { margin: 8px 0 4px; }
+.sub-box p { margin: 6px 0 0; }
+.ok-text { color: var(--ok); }
+.err-text { color: var(--err); }

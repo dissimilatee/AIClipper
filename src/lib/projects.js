@@ -258,7 +258,7 @@ async function processProject(dir, settings, emit) {
     emit('transcribe', 100, `Распознано слов: ${words.length}`);
     if (!project.clips.length) {
       emit('ai', 5, 'ИИ читает транскрипт и ищет лучшие моменты…');
-      project.clips = await ai.findClips({ project, words, settings });
+      project.clips = await ai.findClips({ project, words, settings, key: project.dir });
       emit('ai', 100, `Найдено клипов: ${project.clips.length}`);
     }
     project.status = 'ready';
