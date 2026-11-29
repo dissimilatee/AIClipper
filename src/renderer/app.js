@@ -187,7 +187,7 @@ document.addEventListener('drop', (e) => e.preventDefault());
 // ---------- обработка ----------
 
 let procDir = null;
-const STAGES = ['download', 'probe', 'audio', 'transcribe', 'ai'];
+const STAGES = ['download', 'probe', 'audio', 'transcribe', 'ai', 'faces'];
 
 api.onProgress(({ dir, stage, pct, message }) => {
   if (dir !== procDir) return;
@@ -333,6 +333,12 @@ function fillClipForm() {
   $('#f-end').value = c.end.toFixed(2);
   $('#f-duration').textContent = `Длительность: ${(c.end - c.start).toFixed(1)} с`;
   $$('#f-mode button').forEach((b) => b.classList.toggle('on', b.dataset.v === (c.mode || 'crop')));
+  $('#f-mode-note').textContent = modeNote(c);
+  const showXY = c.mode === 'crop' || c.mode === 'blur';
+  $('#f-cropx').closest('label').classList.toggle('hidden', !showXY);
+  $('#f-cropy').closest('label').classList.toggle('hidden', !showXY);
+  $('#f-zoom').closest('label').classList.toggle('hidden', c.mode === 'split');
+  $('#f-swap').classList.toggle('hidden', c.mode !== 'split');
   $('#f-cropx').value = c.cropX ?? 0.5;
   $('#f-cropy').value = c.cropY ?? 0.5;
   $('#f-zoom').value = c.zoom ?? 1;
@@ -355,6 +361,39 @@ function updateClip(patch, { list = false, form = false } = {}) {
   scheduleSave();
 }
 
+// ---------- кадрирование по лицам ----------
+
+function modeNote(c) {
+  if (c.mode === 'auto') return 'Подбираю кадр…';
+  const p = state.project;
+  const a = ClipTracking.analyze(p.faces || [], c, p.width, p.height);
+  if (c.mode === 'track' && a.kind === 'none') return 'Лиц в этом отрезке не найдено — кадр стоит по центру. Попробуйте «Размытый фон».';
+  if (c.mode === 'track' && c.wantSplit) return 'Двух собеседников рядом не найдено — включено слежение за лицом.';
+  if (c.autoMode && c.mode === c.autoMode) return 'Выбрано автоматически.';
+  return '';
+}
+
+let reframeTimer = null;
+function scheduleReframe(c, delay = 250) {
+  clearTimeout(reframeTimer);
+  reframeTimer = setTimeout(() => reframe(c), delay);
+}
+async function reframe(c) {
+  const p = state.project;
+  if (!c || !['auto', 'track', 'split'].includes(c.mode)) return;
+  try {
+    p.faces = await api.ensureFaces(p.dir, c.start, c.end);
+  } catch (e) {
+    toast('Не удалось проанализировать лица: ' + e.message, 'err');
+  }
+  const wanted = c.mode;
+  ClipTracking.applyToClip(c, p.faces || [], p.width, p.height);
+  if (c.mode === 'auto') c.mode = p.width / p.height > 1.2 ? 'blur' : 'crop';
+  c.wantSplit = wanted === 'split' && c.mode !== 'split';
+  if (c.id === state.clipId) fillClipForm();
+  scheduleSave();
+}
+
 function setBounds(start, end) {
   const c = curClip();
   const dur = state.project.duration;
@@ -362,6 +401,7 @@ function setBounds(start, end) {
   end = Math.max(start + 0.5, Math.min(end, dur));
   updateClip({ start: Math.round(start * 100) / 100, end: Math.round(end * 100) / 100 }, { list: true, form: true });
   renderTranscript();
+  scheduleReframe(c);
   return c;
 }
 
@@ -375,10 +415,21 @@ $('#f-start').onchange = (e) => setBounds(Number(e.target.value), curClip().end)
 $('#f-end').onchange = (e) => setBounds(curClip().start, Number(e.target.value));
 $('#f-start-now').onclick = () => setBounds(video.currentTime, curClip().end);
 $('#f-end-now').onclick = () => setBounds(curClip().start, video.currentTime);
-$$('#f-mode button').forEach((b) => (b.onclick = () => updateClip({ mode: b.dataset.v }, { form: true })));
+$$('#f-mode button').forEach((b) => (b.onclick = () => {
+  updateClip({ mode: b.dataset.v, wantSplit: false }, { form: true });
+  scheduleReframe(curClip(), 0);
+}));
+$('#f-swap').onclick = () => {
+  const c = curClip();
+  updateClip({ splitSwap: !c.splitSwap });
+  scheduleReframe(c, 0);
+};
 $('#f-cropx').oninput = (e) => updateClip({ cropX: Number(e.target.value) });
 $('#f-cropy').oninput = (e) => updateClip({ cropY: Number(e.target.value) });
-$('#f-zoom').oninput = (e) => updateClip({ zoom: Number(e.target.value) });
+$('#f-zoom').oninput = (e) => {
+  updateClip({ zoom: Number(e.target.value) });
+  if (curClip().mode === 'track') scheduleReframe(curClip());
+};
 $('#f-caption').oninput = (e) => updateClip({ caption: e.target.value });
 $('#f-tags').oninput = (e) => updateClip({ hashtags: e.target.value.split(/[\s,]+/).map((h) => h.replace(/^#/, '')).filter(Boolean) });
 $('#btn-delete-clip').onclick = () => {
@@ -398,12 +449,13 @@ $('#btn-add-clip').onclick = () => {
     start: Math.round(t * 100) / 100,
     end: Math.round(Math.min(p.duration, t + 30) * 100) / 100,
     title: 'Новый клип', caption: '', hashtags: [], score: 0, reason: '',
-    mode: 'crop', cropX: 0.5, cropY: 0.5, zoom: 1, showTitle: true, selected: true,
+    mode: 'auto', cropX: 0.5, cropY: 0.5, zoom: 1, showTitle: true, selected: true,
   };
   p.clips.push(c);
   scheduleSave();
   renderClipList();
   selectClip(c.id);
+  reframe(c);
 };
 
 // вкладки инспектора
@@ -565,8 +617,8 @@ function frame() {
     if ($('#chk-loop').checked) seek(c.start);
     else { video.pause(); seek(c.end); }
   }
-  if (video.readyState >= 2) R.drawVideo(ctx, W, H, video, p, c);
   const t = video.currentTime - c.start;
+  if (video.readyState >= 2) R.drawVideo(ctx, W, H, video, p, c, t);
   const groups = getGroups(c);
   const st = style();
   if (t >= 0 && t <= c.end - c.start) {

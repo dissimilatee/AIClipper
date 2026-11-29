@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('api', {
   clipAction: (dir, clip, action) => call('ai:clipAction', dir, clip, action),
   cancelAi: (dir) => call('export:cancel', 'ai:' + dir),
   claudeStatus: () => call('claude:status'),
+  ensureFaces: (dir, start, end) => call('faces:ensure', dir, start, end),
   connectClaude: () => call('claude:connect'),
   exportClip: (payload) => call('export:clip', payload),
   cancelExport: (key) => call('export:cancel', key),

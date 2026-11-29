@@ -4,6 +4,8 @@ const path = require('path');
 const { bins, run } = require('./tools');
 const models = require('./models');
 const ai = require('./ai');
+const faces = require('./faces');
+const Tracking = require('../shared/tracking');
 
 const PROJECT_FILE = 'project.json';
 
@@ -224,6 +226,7 @@ async function transcribe(project, settings, emit) {
   await writePeaks(wav, path.join(project.dir, 'peaks.bin'));
   fs.writeFileSync(path.join(project.dir, 'transcript.json'), JSON.stringify(words));
   fs.rmSync(wav, { force: true });
+  fs.rmSync(outBase + '.json', { force: true });
   save(project);
   return words;
 }
@@ -326,6 +329,24 @@ function loadSilences(project) {
   return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : [];
 }
 
+// Анализ лиц для клипов и выбор кадрирования (слежение / два спикера / размытый фон).
+async function frameClips(project, onProgress, key = project.dir) {
+  const todo = project.clips.filter((c) => c.mode === 'auto' || c.mode === 'track' || c.mode === 'split');
+  if (!todo.length) return;
+  let data = { samples: [] };
+  try {
+    data = await faces.ensure(project, todo.map((c) => [c.start - 1, c.end + 1]), onProgress, key);
+  } catch (e) {
+    if (e.cancelled) throw e;
+    console.error('face analysis failed', e);
+  }
+  for (const c of todo) {
+    Tracking.applyToClip(c, data.samples, project.width, project.height);
+    if (c.mode === 'auto') c.mode = project.width / project.height > 1.2 ? 'blur' : 'crop'; // анализ недоступен
+  }
+  save(project);
+}
+
 function loadWords(project) {
   const p = path.join(project.dir, 'transcript.json');
   return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : null;
@@ -364,6 +385,8 @@ async function processProject(dir, settings, emit) {
       project.clips = await ai.findClips({ project, words, settings, key: project.dir });
       emit('ai', 100, `Найдено клипов: ${project.clips.length}`);
     }
+    await frameClips(project, (pct) => emit('faces', pct, 'Ищу лица и подбираю кадр 9:16…'));
+    emit('faces', 100, 'Кадр подобран');
     project.status = 'ready';
     save(project);
     return project;
@@ -375,4 +398,4 @@ async function processProject(dir, settings, emit) {
   }
 }
 
-module.exports = { create, load, save, listAll, processProject, loadWords, saveWords, loadPeaks, loadSilences, isUrl, detectSilences, refineWords };
+module.exports = { frameClips, create, load, save, listAll, processProject, loadWords, saveWords, loadPeaks, loadSilences, isUrl, detectSilences, refineWords };

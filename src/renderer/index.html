@@ -44,6 +44,7 @@
         <li data-stage="audio"><div class="st-name">Извлечение звука</div><div class="bar"><i></i></div><div class="st-msg"></div></li>
         <li data-stage="transcribe"><div class="st-name">Распознавание речи</div><div class="bar"><i></i></div><div class="st-msg"></div></li>
         <li data-stage="ai"><div class="st-name">Поиск лучших моментов (ИИ)</div><div class="bar"><i></i></div><div class="st-msg"></div></li>
+        <li data-stage="faces"><div class="st-name">Подбор кадра 9:16 (лица)</div><div class="bar"><i></i></div><div class="st-msg"></div></li>
       </ol>
       <div id="proc-error" class="error-box hidden"></div>
       <div class="row gap">
@@ -112,10 +113,14 @@
 
             <div class="field">Кадрирование
               <div class="seg" id="f-mode">
-                <button data-v="crop">Обрезка 9:16</button>
-                <button data-v="blur">Размытый фон</button>
+                <button data-v="track" title="Кадр сам следует за лицом">Слежение</button>
+                <button data-v="split" title="Два собеседника: один сверху, другой снизу">Два спикера</button>
+                <button data-v="crop" title="Неподвижное окно 9:16, положение задаётся вручную">Вручную</button>
+                <button data-v="blur" title="Всё видео целиком на размытом фоне">Размытый фон</button>
               </div>
+              <div id="f-mode-note" class="small muted"></div>
             </div>
+            <button id="f-swap" class="ghost small hidden">⇅ Поменять спикеров местами</button>
             <label class="field">Позиция по горизонтали <input id="f-cropx" type="range" min="0" max="1" step="0.005" /></label>
             <label class="field">Позиция по вертикали <input id="f-cropy" type="range" min="0" max="1" step="0.005" /></label>
             <label class="field">Масштаб <input id="f-zoom" type="range" min="1" max="3" step="0.01" /></label>
@@ -263,6 +268,7 @@
   <div id="toasts"></div>
   <video id="video" preload="auto" playsinline></video>
 
+  <script src="../shared/tracking.js"></script>
   <script src="../shared/layout.js"></script>
   <script src="render.js"></script>
   <script src="app.js"></script>

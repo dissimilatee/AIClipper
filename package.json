@@ -11,8 +11,8 @@
   },
   "main": "src/main.js",
   "scripts": {
-    "start": "electron .",
-    "dist": "electron-builder --mac --arm64 --publish never"
+    "start": "./scripts/build-helper.sh && electron .",
+    "dist": "./scripts/build-helper.sh && electron-builder --mac --arm64 --publish never"
   },
   "build": {
     "appId": "io.github.dissimilatee.aiclipper",
@@ -37,7 +37,16 @@
     },
     "dmg": {
       "title": "AIClipper ${version}"
-    }
+    },
+    "extraResources": [
+      {
+        "from": "bin",
+        "to": "bin",
+        "filter": [
+          "facetrack"
+        ]
+      }
+    ]
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",

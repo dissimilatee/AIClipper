@@ -183,6 +183,8 @@
   }
 
   function drawOverlay(ctx, W, H, { clip, groups, style, state }) {
+    // в режиме «два спикера» субтитры стоят на линии раздела
+    if (clip.mode === 'split') style = { ...style, posY: 0.5 };
     if (state.titleOn) drawTitle(ctx, W, H, clip.title, style);
     if (state.gi >= 0) drawCaption(ctx, W, H, groups[state.gi], state.wi, style);
   }
@@ -200,8 +202,8 @@
 
   let blurCanvas = null;
 
-  function drawVideo(ctx, W, H, video, project, clip) {
-    const L = compute(project.width, project.height, clip);
+  function drawVideo(ctx, W, H, video, project, clip, t = 0) {
+    const L = compute(project.width, project.height, clip, t);
     const k = W / OUT_W;
     const vw = video.videoWidth || project.width;
     const vh = video.videoHeight || project.height;
@@ -209,6 +211,12 @@
     const ry = vh / project.height;
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, W, H);
+    if (L.mode === 'split') {
+      const half = H / 2;
+      ctx.drawImage(video, L.top.sx * rx, L.top.sy * ry, L.top.sw * rx, L.top.sh * ry, 0, 0, W, half);
+      ctx.drawImage(video, L.bottom.sx * rx, L.bottom.sy * ry, L.bottom.sw * rx, L.bottom.sh * ry, 0, half, W, half);
+      return;
+    }
     if (L.mode === 'crop') {
       ctx.drawImage(video, L.sx * rx, L.sy * ry, L.sw * rx, L.sh * ry, 0, 0, W, H);
       return;

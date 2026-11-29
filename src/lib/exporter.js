@@ -17,9 +17,26 @@ function safeName(s) {
   );
 }
 
-function videoGraph(project, clip) {
-  const L = Layout.compute(project.width, project.height, clip);
+// Граф видео для режима кадрирования. tmp — папка для вспомогательных файлов (sendcmd).
+function videoGraph(project, clip, tmp, duration, fps) {
   const { OUT_W: W, OUT_H: H } = Layout;
+  const L = Layout.compute(project.width, project.height, clip, 0);
+  if (L.mode === 'split') {
+    const half = H / 2;
+    const c = (r) => `crop=${r.sw}:${r.sh}:${r.sx}:${r.sy},scale=${W}:${half}:flags=lanczos`;
+    return `[0:v]split=2[a][b];[a]${c(L.top)}[ta];[b]${c(L.bottom)}[tb];[ta][tb]vstack=inputs=2,setsar=1[base]`;
+  }
+  if (L.mode === 'crop' && clip.mode === 'track' && clip.track && clip.track.length > 1) {
+    // Окно двигается: на каждый кадр отправляем crop новые x/y (sendcmd).
+    const lines = [];
+    const step = 1 / fps;
+    for (let t = 0; t <= duration + step; t += step) {
+      const r = Layout.compute(project.width, project.height, clip, t);
+      lines.push(`${t.toFixed(4)} crop@trk x ${r.sx}, crop@trk y ${r.sy};`);
+    }
+    fs.writeFileSync(path.join(tmp, 'track.txt'), lines.join('\n'));
+    return `[0:v]sendcmd=f=track.txt,crop@trk=${L.sw}:${L.sh}:${L.sx}:${L.sy},scale=${W}:${H}:flags=lanczos,setsar=1[base]`;
+  }
   if (L.mode === 'crop') {
     return `[0:v]crop=${L.sw}:${L.sh}:${L.sx}:${L.sy},scale=${W}:${H}:flags=lanczos,setsar=1[base]`;
   }
@@ -32,9 +49,10 @@ function videoGraph(project, clip) {
   ].join(';');
 }
 
-async function encode(args, key, total, onProgress) {
+async function encode(args, key, total, onProgress, cwd) {
   await run(bins().ffmpeg, args, {
     key,
+    cwd,
     onStdout: (s) => {
       const m = s.match(/out_time_us=(\d+)/g);
       if (m) {
@@ -70,13 +88,13 @@ async function exportClip({ project, clip, index, frames, settings, key }, onPro
       fs.writeFileSync(path.join(tmp, 'overlay.txt'), lines.join('\n'));
     }
 
-    let graph = videoGraph(project, clip);
+    const fps = Math.min(60, Math.max(24, Math.round(project.fps || 30)));
+    let graph = videoGraph(project, clip, tmp, duration, fps);
     if (hasOverlay) {
       graph += `;[1:v]format=rgba,setpts=PTS-STARTPTS[ov];[base][ov]overlay=0:0:eof_action=pass:format=auto,format=yuv420p[v]`;
     } else {
       graph += `;[base]format=yuv420p[v]`;
     }
-    const fps = Math.min(60, Math.max(24, Math.round(project.fps || 30)));
     const input = ['-y', '-hide_banner', '-nostats', '-ss', clip.start.toFixed(3), '-t', duration.toFixed(3), '-i', project.sourcePath];
     if (hasOverlay) input.push('-f', 'concat', '-safe', '0', '-i', path.join(tmp, 'overlay.txt'));
     const common = ['-filter_complex', graph, '-map', '[v]'];
@@ -90,10 +108,10 @@ async function exportClip({ project, clip, index, frames, settings, key }, onPro
     const hw = ['-c:v', 'h264_videotoolbox', '-b:v', '12M', '-maxrate', '16M', '-profile:v', 'high', '-allow_sw', '1'];
     const sw = ['-c:v', 'libx264', '-preset', 'medium', '-crf', '19', '-profile:v', 'high'];
     try {
-      await encode([...input, ...common, ...hw, outPath], key, duration, onProgress);
+      await encode([...input, ...common, ...hw, outPath], key, duration, onProgress, tmp);
     } catch (e) {
       if (e.cancelled) throw e;
-      await encode([...input, ...common, ...sw, outPath], key, duration, onProgress);
+      await encode([...input, ...common, ...sw, outPath], key, duration, onProgress, tmp);
     }
 
     const tags = (clip.hashtags || []).map((h) => '#' + h).join(' ');

@@ -60,6 +60,9 @@ input[type=checkbox] { accent-color: var(--accent); }
 .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .seg button { flex: 1; border: 0; border-radius: 0; background: transparent; padding: 7px; font-size: 13px; }
 .seg button.on { background: var(--accent); color: #fff; }
+#f-mode button { font-size: 12px; padding: 7px 4px; }
+#f-mode-note { margin-top: 6px; }
+#f-swap { margin: 4px 0 6px; }
 
 .screen { display: none; height: calc(100vh - 38px); }
 .screen.active { display: block; }

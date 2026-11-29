@@ -6,6 +6,7 @@ const models = require('./lib/models');
 const projects = require('./lib/projects');
 const ai = require('./lib/ai');
 const exporter = require('./lib/exporter');
+const faces = require('./lib/faces');
 const { bins, cancel, run, findBin } = require('./lib/tools');
 
 let win;
@@ -47,6 +48,7 @@ function withWords(project) {
     ...project,
     words: projects.loadWords(project) || [],
     peaks: projects.loadPeaks(project),
+    faces: faces.load(project).samples,
     silences: projects.loadSilences(project),
   };
 }
@@ -137,6 +139,13 @@ handle('ai:clipAction', async (dir, clip, action) => {
   return ai.clipAction({ project: p, words, clip, action, settings: s, key: 'ai:' + dir });
 });
 
+// Лица для отрезка (по требованию из редактора, когда клип сдвинули или добавили).
+handle('faces:ensure', async (dir, start, end) => {
+  const p = projects.load(dir);
+  const data = await faces.ensure(p, [[start - 1, end + 1]], () => {}, 'faces:' + dir);
+  return data.samples;
+});
+
 handle('settings:get', () => settings.load());
 handle('settings:set', (patch) => settings.save(patch));
 
@@ -207,6 +216,7 @@ handle('ai:findClips', async (dir, opts) => {
   if (!words) throw new Error('Нет транскрипта');
   p.clips = await ai.findClips({ project: p, words, settings: s, key: 'ai:' + dir, ...opts });
   projects.save(p);
+  await projects.frameClips(p, () => {}, 'ai:' + dir);
   return p.clips;
 });
 
