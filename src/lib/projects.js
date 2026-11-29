@@ -266,8 +266,16 @@ async function transcribe(project, settings, emit) {
   project.language = raw.result?.language || settings.language;
   emit('transcribe', 99, tr('Уточняю границы слов…'));
   const silences = await detectSilences(wav, project.dir);
-  if (dtw && words.some((w) => w.d)) alignWords(words, silences, project.duration);
-  else refineWords(words, silences);
+  if (dtw && words.some((w) => w.d)) {
+    alignWords(words, silences, project.duration);
+    displayTiming(words, silences, project.duration);
+  } else {
+    refineWords(words, silences);
+    for (const w of words) {
+      w.vs = w.s;
+      w.ve = w.e;
+    }
+  }
   for (const w of words) delete w.d;
   fs.writeFileSync(path.join(project.dir, 'silences.json'), JSON.stringify(silences));
   await writePeaks(wav, path.join(project.dir, 'peaks.bin'));
@@ -359,11 +367,68 @@ function alignWords(words, silences, duration) {
     if (w.e <= w.s) w.e = w.s + 0.06;
   }
   for (const w of words) {
+    w.a = Math.round(w._a * 1000) / 1000; // DTW-якорь (конец слова) — нужен для времени показа субтитров
     delete w._a;
     delete w._i;
     w.s = Math.round(w.s * 1000) / 1000;
     w.e = Math.round(w.e * 1000) / 1000;
   }
+}
+
+// Когда слово показывать в субтитрах (vs..ve). Границы s/e остаются для монтажа (вырезание пауз).
+// В шумных участках — звук игры, музыка, несколько голосов — тишины почти нет, участок «речи»
+// тянется десятки секунд, и слова в нём лежат встык: субтитр появлялся раньше, чем человек
+// начинал говорить, и висел, пока он молчал. Там конец слова берём по DTW-якорю whisper,
+// а начало — по оценке длины слова (≈ 60 мс на букву).
+const LONG_ISLAND = 4;
+function displayTiming(words, silences, duration) {
+  const islands = [];
+  let cur = 0;
+  for (const [a, b] of silences || []) {
+    if (a > cur + 0.02) islands.push([cur, a]);
+    cur = Math.max(cur, b);
+  }
+  islands.push([cur, Math.max(cur, duration || cur + 3600)]);
+  const r = (x) => Math.round(x * 1000) / 1000;
+  const est = (w) => Math.max(0.15, Math.min(0.8, 0.1 + 0.06 * String(w.t).replace(/[^\p{L}\p{N}]/gu, '').length));
+  let k = 0;
+  const islandOf = (t) => {
+    while (k < islands.length - 1 && islands[k][1] < t) k++;
+    return k;
+  };
+  const isl = words.map((w) => islandOf((w.s + w.e) / 2));
+  let prevVe = 0;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const [ia, ib] = islands[isl[i]];
+    if (ib - ia <= LONG_ISLAND) {
+      w.vs = w.s;
+      w.ve = w.e;
+      prevVe = w.e;
+      continue;
+    }
+    const first = i === 0 || isl[i - 1] !== isl[i];
+    const last = i === words.length - 1 || isl[i + 1] !== isl[i];
+    if (first) prevVe = Math.max(prevVe, ia, w.s - 0.3);
+    const anchor = Number.isFinite(w.a) ? w.a : last ? null : w.e - 0.06;
+    const len = est(w);
+    // чуть раньше звука (~0,1 с): субтитр, который опережает речь, читается легче, чем запаздывающий
+    let ve = anchor != null ? anchor + 0.05 : Math.min(w.e, w.s + len);
+    let vs = Math.max(prevVe, ve - len - 0.1, w.s - 0.3);
+    if (ve < vs + 0.08) ve = vs + 0.08;
+    w.vs = r(vs);
+    w.ve = r(ve);
+    prevVe = ve;
+  }
+  // на стыке шумного и тихого участков слова не должны наезжать друг на друга
+  for (let i = 1; i < words.length; i++) {
+    const a = words[i - 1];
+    const b = words[i];
+    if (b.vs < a.vs) b.vs = a.vs;
+    if (a.ve > b.vs) a.ve = Math.max(r(a.vs + 0.05), b.vs);
+    if (b.ve <= b.vs) b.ve = r(b.vs + 0.05);
+  }
+  return words;
 }
 
 // whisper растягивает конец слова на следующую паузу. Подрезаем: слово кончается,
@@ -462,7 +527,14 @@ async function frameClips(project, onProgress, key = project.dir) {
 
 function loadWords(project) {
   const p = path.join(project.dir, 'transcript.json');
-  return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : null;
+  if (!fs.existsSync(p)) return null;
+  const words = JSON.parse(fs.readFileSync(p, 'utf8'));
+  // проекты до 1.2.1: считаем время показа субтитров один раз и сохраняем
+  if (words.length && words[0].vs === undefined) {
+    displayTiming(words, loadSilences(project), project.duration);
+    saveWords(project, words);
+  }
+  return words;
 }
 
 function saveWords(project, words) {
@@ -511,4 +583,4 @@ async function processProject(dir, settings, emit) {
   }
 }
 
-module.exports = { alignWords, dtwPreset, frameClips, create, load, save, listAll, processProject, loadWords, saveWords, loadPeaks, loadSilences, isUrl, detectSilences, refineWords };
+module.exports = { alignWords, displayTiming, dtwPreset, frameClips, create, load, save, listAll, processProject, loadWords, saveWords, loadPeaks, loadSilences, isUrl, detectSilences, refineWords };

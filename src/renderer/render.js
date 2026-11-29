@@ -64,8 +64,12 @@
     for (let i = 0; i < words.length; i++) {
       const w = words[i];
       if (w.e <= clip.start || w.s >= clip.end || tl.cut.has(i)) continue;
-      const s = tl.toOut(Math.max(clip.start, w.s), true);
-      const e = tl.toOut(Math.min(clip.end, w.e), true);
+      // время показа в субтитрах (vs/ve), если есть; s/e — границы для монтажа
+      const ws = w.vs ?? w.s;
+      const we = w.ve ?? w.e;
+      if (we <= clip.start || ws >= clip.end) continue;
+      const s = tl.toOut(Math.max(clip.start, ws), true);
+      const e = tl.toOut(Math.min(clip.end, we), true);
       if (e - s < 0.02) continue;
       out.push({ t: w.t, s, e, i });
     }
