@@ -128,7 +128,7 @@ async function exportClip({ project, clip, index, frames, settings, key, words }
       graph = videoGraph(project, clip, tmp, duration, fps);
     }
     if (hasOverlay) {
-      graph += `;[1:v]format=rgba,setpts=PTS-STARTPTS[ov];[base][ov]overlay=0:0:eof_action=pass:format=auto,format=yuv420p[v]`;
+      graph += `;[1:v]format=yuva420p,setpts=PTS-STARTPTS[ov];[base]format=yuv420p[basey];[basey][ov]overlay=0:0:eof_action=pass:format=yuv420[v]`;
     } else {
       graph += `;[base]format=yuv420p[v]`;
     }

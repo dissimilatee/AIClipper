@@ -49,7 +49,9 @@ function show(screen) {
   if (screen !== 'editor') video.pause();
 }
 let saveTimer = null;
+let changeVersion = 0; // растёт при любой правке — превью перерисовывается только при изменениях
 function scheduleSave(extra = {}) {
+  changeVersion++;
   clearTimeout(saveTimer);
   const p = state.project;
   if (!p) return;
@@ -491,9 +493,14 @@ $$('.tab').forEach((t) => (t.onclick = () => {
 const STYLE_FIELDS = [
   ['#s-subtitles', 'subtitles', 'check'], ['#s-font', 'font'], ['#s-size', 'fontSize', 'num'], ['#s-wpl', 'wordsPerLine', 'num'],
   ['#s-posy', 'posY', 'num'], ['#s-upper', 'uppercase', 'check'], ['#s-color', 'textColor'], ['#s-stroke', 'strokeColor'],
-  ['#s-hl', 'highlight', 'check'], ['#s-hlcolor', 'highlightColor'], ['#s-tmode', 'titleMode'], ['#s-tsec', 'titleSeconds', 'num'],
+  ['#s-strokew', 'strokeWidth', 'num'], ['#s-hl', 'highlight', 'check'], ['#s-hlcolor', 'highlightColor'], ['#s-boxcolor', 'boxColor'],
+  ['#s-kind', 'captionStyle'], ['#s-anim', 'animate'], ['#s-kw', 'keywords', 'check'], ['#s-kwcolor', 'keywordColor'],
+  ['#s-emoji', 'emojis', 'check'], ['#s-tmode', 'titleMode'], ['#s-tsec', 'titleSeconds', 'num'],
   ['#s-tsize', 'titleSize', 'num'], ['#s-ty', 'titleY', 'num'], ['#s-tcolor', 'titleColor'], ['#s-tbg', 'titleBg'], ['#s-safe', 'safeZones', 'check'],
 ];
+// Поля, которые меняют только «тонкая настройка» — после правки шаблон считается изменённым.
+const PRESET_KEYS = new Set(Object.keys(R.PRESETS.classic));
+
 function bindStyleForm() {
   const st = style();
   for (const [sel, key, kind] of STYLE_FIELDS) {
@@ -502,10 +509,96 @@ function bindStyleForm() {
     else el.value = st[key];
     el.oninput = el.onchange = () => {
       st[key] = kind === 'check' ? el.checked : kind === 'num' ? Number(el.value) : el.value;
+      if (PRESET_KEYS.has(key)) st.preset = null;
+      groupsCache.key = '';
+      renderPresets();
       scheduleSave();
     };
   }
+  renderPresets();
 }
+
+const PRESET_NAMES = { classic: 'Классика', karaoke: 'Караоке', minimal: 'Минимал', neon: 'Неон', podcast: 'Подкаст', pulse: 'Пульс' };
+const SAMPLE = ['Как', 'заработать', 'первый', 'миллион'];
+
+// Миниатюра шаблона: те же функции отрисовки, что и в превью/экспорте.
+// Рисуем обычный кадр 9:16 и показываем его середину.
+const thumbFrame = document.createElement('canvas');
+thumbFrame.width = 216;
+thumbFrame.height = 384;
+function presetThumb(canvasEl, preset) {
+  const f = thumbFrame.getContext('2d');
+  const W = 216;
+  const H = 384;
+  const g = f.createLinearGradient(0, 0, W, H);
+  g.addColorStop(0, '#41507a');
+  g.addColorStop(1, '#171a24');
+  f.fillStyle = g;
+  f.fillRect(0, 0, W, H);
+  const st = { ...style(), ...preset, posY: 0.55, emojis: true, keywords: true };
+  const words = SAMPLE.map((t, i) => ({ t, s: i * 0.3, e: i * 0.3 + 0.28 }));
+  const groups = R.captionGroups(words, { ...st, wordsPerLine: 4 });
+  const clip = { keywords: ['миллион'], emojis: [{ word: 'миллион', emoji: '💰' }], mode: 'crop' };
+  R.drawOverlay(f, W, H, { clip, groups, style: st, state: { gi: 0, wi: 3, titleOn: false, t: 9 } });
+  canvasEl.width = 270;
+  canvasEl.height = 300;
+  canvasEl.getContext('2d').drawImage(thumbFrame, 0, 72, 216, 240, 0, 0, 270, 300);
+}
+
+async function renderPresets() {
+  const st = style();
+  const el = $('#presets');
+  el.innerHTML = '';
+  for (const [key, preset] of Object.entries(R.PRESETS)) {
+    const b = document.createElement('button');
+    b.className = 'preset' + (st.preset === key ? ' on' : '');
+    b.innerHTML = `<canvas></canvas><span>${PRESET_NAMES[key]}</span>`;
+    presetThumb($('canvas', b), preset);
+    b.onclick = () => applyPreset({ ...preset, preset: key });
+    el.appendChild(b);
+  }
+  const mine = state.settings?.customStyles || [];
+  const my = $('#my-presets');
+  my.innerHTML = '';
+  mine.forEach((item, i) => {
+    const b = document.createElement('button');
+    b.className = 'preset' + (st.preset === 'my:' + item.name ? ' on' : '');
+    b.innerHTML = `<canvas></canvas><span>${esc(item.name)}</span><button class="del" title="Удалить шаблон">✕</button>`;
+    presetThumb($('canvas', b), item.style);
+    b.onclick = (e) => {
+      if (e.target.closest('.del')) return;
+      applyPreset({ ...item.style, preset: 'my:' + item.name });
+    };
+    $('.del', b).onclick = async () => {
+      const list = mine.filter((_, j) => j !== i);
+      state.settings = await api.setSettings({ customStyles: list });
+      renderPresets();
+    };
+    my.appendChild(b);
+  });
+}
+
+function applyPreset(values) {
+  Object.assign(style(), values);
+  groupsCache.key = '';
+  bindStyleForm();
+  scheduleSave();
+}
+
+$('#s-preset-save').onclick = async () => {
+  const name = $('#s-preset-name').value.trim();
+  if (!name) return toast('Введите название шаблона', 'err');
+  const st = style();
+  const picked = {};
+  for (const k of [...PRESET_KEYS, 'boxColor', 'keywords', 'emojis', 'titleColor', 'titleBg', 'titleSize']) picked[k] = st[k];
+  const list = [...(state.settings.customStyles || []).filter((x) => x.name !== name), { name, style: picked }];
+  state.settings = await api.setSettings({ customStyles: list });
+  st.preset = 'my:' + name;
+  $('#s-preset-name').value = '';
+  renderPresets();
+  scheduleSave();
+  toast('Шаблон сохранён', 'ok');
+};
 
 // ---------- транскрипт ----------
 
@@ -518,13 +611,25 @@ function renderTranscript() {
   const tl = getTimeline(c);
   words.forEach((w, i) => {
     if (w.e <= c.start || w.s >= c.end) return;
-    html.push(`<span data-i="${i}" class="${tl.cut.has(i) ? 'cut' : ''}">${esc(w.t)}</span>`);
+    const kw = (c.keywords || []).includes(R.normWord(w.t));
+    html.push(`<span data-i="${i}" class="${tl.cut.has(i) ? 'cut' : ''}${kw ? ' kw' : ''}">${esc(w.t)}</span>`);
   });
   el.innerHTML = html.join(' ') || '<span class="muted">В этом отрезке нет речи</span>';
 }
 $('#transcript').addEventListener('click', (e) => {
   const sp = e.target.closest('span[data-i]');
   if (!sp || sp.isContentEditable) return;
+  if (e.shiftKey) {
+    // ⇧-клик: отметить слово ключевым или снять отметку
+    const c = curClip();
+    const n = R.normWord(state.project.words[Number(sp.dataset.i)].t);
+    const set = new Set(c.keywords || []);
+    if (set.has(n)) set.delete(n);
+    else set.add(n);
+    updateClip({ keywords: [...set] });
+    renderTranscript();
+    return;
+  }
   if (e.altKey) {
     // ⌥-клик: вырезать слово или вернуть его
     const c = curClip();
@@ -551,6 +656,7 @@ $('#transcript').addEventListener('dblclick', (e) => {
     if (commit && v && v !== w.t) {
       w.t = v;
       state.wordsVersion = (state.wordsVersion || 0) + 1;
+      changeVersion++;
       api.saveProject(state.project.dir, { words: state.project.words }).catch((er) => toast(er.message, 'err'));
     } else sp.textContent = w.t;
   };
@@ -634,6 +740,7 @@ function drawTimeline() {
   });
 })();
 
+let lastDrawKey = '';
 function frame() {
   requestAnimationFrame(frame);
   if (!$('#screen-editor').classList.contains('active') || !state.project) return;
@@ -646,6 +753,10 @@ function frame() {
     ctx.fillRect(0, 0, W, H);
     return;
   }
+  // перерисовываем, только если что-то изменилось (экономит процессор, в том числе во время экспорта)
+  const drawKey = `${video.currentTime}|${video.paused}|${video.readyState}|${changeVersion}|${W}x${H}|${c.id}`;
+  if (drawKey === lastDrawKey) return;
+  lastDrawKey = drawKey;
   const tl = getTimeline(c);
   if (!video.paused) {
     // перескакиваем вырезанные паузы, как в готовом клипе

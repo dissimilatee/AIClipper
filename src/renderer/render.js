@@ -4,18 +4,47 @@
 (function () {
   const { OUT_W, OUT_H, compute } = window.ClipLayout;
 
+  // Готовые шаблоны субтитров. Применяются поверх текущего стиля (заголовок не трогают).
+  const PRESETS = {
+    classic: {
+      captionStyle: 'classic', animate: 'none', font: 'Arial Black', fontWeight: 900, fontSize: 0.046, uppercase: true,
+      wordsPerLine: 3, posY: 0.68, textColor: '#FFFFFF', highlight: true, highlightColor: '#FFE14D',
+      strokeColor: '#000000', strokeWidth: 0.18, keywordColor: '#4ADE80',
+    },
+    karaoke: {
+      captionStyle: 'box', animate: 'pop', font: 'Arial Black', fontWeight: 900, fontSize: 0.046, uppercase: true,
+      wordsPerLine: 3, posY: 0.68, textColor: '#FFFFFF', highlight: true, highlightColor: '#FFFFFF', boxColor: '#7C3AED',
+      strokeColor: '#000000', strokeWidth: 0.14, keywordColor: '#FFE14D',
+    },
+    minimal: {
+      captionStyle: 'minimal', animate: 'none', font: 'Helvetica Neue', fontWeight: 600, fontSize: 0.038, uppercase: false,
+      wordsPerLine: 4, posY: 0.72, textColor: '#FFFFFF', highlight: false, highlightColor: '#FFFFFF',
+      strokeColor: '#000000', strokeWidth: 0, keywordColor: '#FFE14D',
+    },
+    neon: {
+      captionStyle: 'neon', animate: 'none', font: 'Futura', fontWeight: 800, fontSize: 0.048, uppercase: true,
+      wordsPerLine: 3, posY: 0.66, textColor: '#FFFFFF', highlight: true, highlightColor: '#22D3EE',
+      strokeColor: '#000000', strokeWidth: 0.06, keywordColor: '#F472B6',
+    },
+    podcast: {
+      captionStyle: 'bar', animate: 'none', font: 'Helvetica Neue', fontWeight: 700, fontSize: 0.034, uppercase: false,
+      wordsPerLine: 6, posY: 0.79, textColor: '#FFFFFF', highlight: true, highlightColor: '#FFE14D',
+      strokeColor: '#000000', strokeWidth: 0, keywordColor: '#4ADE80',
+    },
+    pulse: {
+      captionStyle: 'classic', animate: 'reveal', font: 'Arial Black', fontWeight: 900, fontSize: 0.052, uppercase: true,
+      wordsPerLine: 3, posY: 0.66, textColor: '#FFFFFF', highlight: true, highlightColor: '#FFE14D',
+      strokeColor: '#000000', strokeWidth: 0.2, keywordColor: '#FF4D6D',
+    },
+  };
+
   const DEFAULT_STYLE = {
+    preset: 'classic',
+    ...PRESETS.classic,
     subtitles: true,
-    font: 'Arial Black',
-    fontSize: 0.046,
-    uppercase: true,
-    textColor: '#FFFFFF',
-    highlight: true,
-    highlightColor: '#FFE14D',
-    strokeColor: '#000000',
-    strokeWidth: 0.18,
-    wordsPerLine: 3,
-    posY: 0.68,
+    boxColor: '#7C3AED',
+    keywords: true,
+    emojis: true,
     titleSize: 0.038,
     titleY: 0.16,
     titleColor: '#111111',
@@ -85,7 +114,7 @@
           break;
         }
       }
-      if (gi >= 0 && style.highlight) {
+      if (gi >= 0) {
         const ws = groups[gi].words;
         wi = 0;
         for (let j = 0; j < ws.length; j++) if (t >= ws[j].s) wi = j;
@@ -94,61 +123,140 @@
     const titleOn =
       Boolean(clip.showTitle && clip.title) &&
       (style.titleMode === 'always' || t < Math.min(style.titleSeconds, duration));
-    return { gi, wi, titleOn };
+    return { gi, wi, titleOn, t };
   }
 
-  const fontStr = (style, px) => `900 ${Math.round(px)}px "${style.font}", "Arial Black", sans-serif`;
+  const fontStr = (style, px, weight) =>
+    `${weight || style.fontWeight || 900} ${Math.round(px)}px "${style.font}", "Arial Black", sans-serif`;
+  const normWord = (w) => String(w).toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  const ease = (x) => 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3);
 
-  function wrap(ctx, tokens, maxW, space) {
+  // Перенос по строкам с уже измеренными ширинами токенов (tok.w).
+  function wrapMeasured(tokens, maxW, space) {
     const lines = [];
     let line = [];
     let w = 0;
     for (const tok of tokens) {
-      const tw = ctx.measureText(tok.text).width;
-      const add = line.length ? space + tw : tw;
+      const add = line.length ? space + tok.w : tok.w;
       if (line.length && w + add > maxW) {
         lines.push({ items: line, width: w });
         line = [];
         w = 0;
       }
-      line.push({ ...tok, w: tw });
-      w += line.length > 1 ? space + tw : tw;
+      w += line.length ? space + tok.w : tok.w;
+      line.push(tok);
     }
     if (line.length) lines.push({ items: line, width: w });
     return lines;
   }
 
-  function drawCaption(ctx, W, H, group, activeIdx, style) {
+  function wrap(ctx, tokens, maxW, space) {
+    return wrapMeasured(tokens.map((t) => ({ ...t, w: ctx.measureText(t.text).width })), maxW, space);
+  }
+
+  function drawCaption(ctx, W, H, group, activeIdx, style, clip, t) {
     const px = style.fontSize * H;
-    ctx.font = fontStr(style, px);
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-    ctx.lineJoin = 'round';
-    ctx.miterLimit = 2;
-    const tokens = group.words.map((w, i) => ({
+    const kwSet = new Set(style.keywords ? clip.keywords || [] : []);
+    const kind = style.captionStyle || 'classic';
+    let tokens = group.words.map((w, i) => ({
       text: style.uppercase ? w.t.toLocaleUpperCase() : w.t,
       active: i === activeIdx,
+      kw: kwSet.has(normWord(w.t)),
+      s: w.s,
+      idx: i,
+      norm: normWord(w.t),
     }));
+    if (style.animate === 'reveal' && activeIdx >= 0) tokens = tokens.filter((tk) => tk.idx <= activeIdx);
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    ctx.lineJoin = 'round';
+    ctx.miterLimit = 2;
+    ctx.font = fontStr(style, px);
     const space = ctx.measureText(' ').width;
-    const lines = wrap(ctx, tokens, W * 0.86, space);
-    const lh = px * 1.18;
-    let y = style.posY * H - ((lines.length - 1) * lh) / 2;
+    for (const tk of tokens) {
+      tk.scale = tk.kw ? 1.12 : 1;
+      ctx.font = fontStr(style, px * tk.scale);
+      tk.w = ctx.measureText(tk.text).width;
+    }
+    const lines = wrapMeasured(tokens, W * 0.86, space);
+    const lh = px * 1.22;
+    const y0 = style.posY * H - ((lines.length - 1) * lh) / 2;
+
+    if (kind === 'bar' && lines.length) {
+      const maxW = Math.max(...lines.map((l) => l.width));
+      const padX = px * 0.6;
+      const padY = px * 0.35;
+      ctx.fillStyle = 'rgba(0,0,0,0.58)';
+      roundRect(ctx, (W - maxW) / 2 - padX, y0 - lh / 2 - padY, maxW + padX * 2, lines.length * lh + padY * 2, px * 0.35);
+      ctx.fill();
+    }
+
+    let y = y0;
     for (const line of lines) {
       let x = (W - line.width) / 2;
-      for (const it of line.items) {
-        ctx.lineWidth = px * style.strokeWidth;
-        ctx.strokeStyle = style.strokeColor;
-        ctx.shadowColor = 'rgba(0,0,0,0.45)';
-        ctx.shadowBlur = px * 0.12;
-        ctx.shadowOffsetY = px * 0.05;
-        ctx.strokeText(it.text, x, y);
-        ctx.shadowColor = 'transparent';
-        ctx.fillStyle = it.active ? style.highlightColor : style.textColor;
-        ctx.fillText(it.text, x, y);
-        x += it.w + space;
+      for (const tk of line.items) {
+        const popOn = (style.animate === 'pop' || style.animate === 'reveal') && tk.active;
+        const pop = popOn ? 1 + 0.2 * (1 - ease((t - tk.s) / 0.14)) : 1;
+        const size = px * tk.scale * pop;
+        const cx = x + tk.w / 2;
+        ctx.font = fontStr(style, size);
+        let fill = style.textColor;
+        if (tk.kw) fill = style.keywordColor;
+        else if (tk.active && style.highlight && kind !== 'box') fill = style.highlightColor;
+
+        if (kind === 'box' && tk.active) {
+          const bw = tk.w * pop + px * 0.36;
+          const bh = size * 1.12;
+          ctx.fillStyle = style.boxColor || '#7C3AED';
+          roundRect(ctx, cx - bw / 2, y - bh / 2, bw, bh, px * 0.22);
+          ctx.fill();
+        }
+        if (kind === 'neon') {
+          ctx.shadowColor = tk.kw ? style.keywordColor : tk.active ? style.highlightColor : 'rgba(120,200,255,0.9)';
+          ctx.shadowBlur = px * 0.5;
+          ctx.fillStyle = fill;
+          ctx.fillText(tk.text, cx, y);
+          ctx.shadowBlur = px * 0.18;
+          ctx.fillText(tk.text, cx, y);
+          ctx.shadowColor = 'transparent';
+          ctx.shadowBlur = 0;
+        } else {
+          if (style.strokeWidth > 0) {
+            ctx.lineWidth = px * style.strokeWidth;
+            ctx.strokeStyle = style.strokeColor;
+            ctx.shadowColor = 'rgba(0,0,0,0.45)';
+            ctx.shadowBlur = px * 0.12;
+            ctx.shadowOffsetY = px * 0.05;
+            ctx.strokeText(tk.text, cx, y);
+          } else if (kind !== 'bar') {
+            ctx.shadowColor = 'rgba(0,0,0,0.75)';
+            ctx.shadowBlur = px * 0.25;
+            ctx.shadowOffsetY = px * 0.06;
+          }
+          ctx.fillStyle = fill;
+          ctx.fillText(tk.text, cx, y);
+          ctx.shadowColor = 'transparent';
+          ctx.shadowBlur = 0;
+          ctx.shadowOffsetY = 0;
+        }
+        x += tk.w + space;
       }
       y += lh;
     }
+
+    // эмодзи над субтитрами — появляется, когда прозвучало его слово
+    if (style.emojis && clip.emojis && clip.emojis.length) {
+      const em = clip.emojis.find((e) => tokens.some((tk) => tk.norm === e.word && (activeIdx < 0 || tk.idx <= activeIdx)));
+      if (em) {
+        const tk = tokens.find((x) => x.norm === em.word);
+        const pop = 1 + 0.25 * (1 - ease((t - tk.s) / 0.18));
+        const size = px * 1.45 * pop;
+        ctx.font = `${Math.round(size)}px "Apple Color Emoji", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillText(em.emoji, W / 2, y0 - lh / 2 - size * 0.62);
+      }
+    }
+    ctx.textAlign = 'left';
   }
 
   function roundRect(ctx, x, y, w, h, r) {
@@ -163,7 +271,7 @@
 
   function drawTitle(ctx, W, H, text, style) {
     const px = style.titleSize * H;
-    ctx.font = fontStr(style, px);
+    ctx.font = fontStr(style, px, 900);
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
     const tokens = text.split(/\s+/).filter(Boolean).map((t) => ({ text: t }));
@@ -192,7 +300,7 @@
     // в режиме «два спикера» субтитры стоят на линии раздела
     if (clip.mode === 'split') style = { ...style, posY: 0.5 };
     if (state.titleOn) drawTitle(ctx, W, H, clip.title, style);
-    if (state.gi >= 0) drawCaption(ctx, W, H, groups[state.gi], state.wi, style);
+    if (state.gi >= 0) drawCaption(ctx, W, H, groups[state.gi], state.wi, style, clip, state.t || 0);
   }
 
   function drawSafeZones(ctx, W, H) {
@@ -254,11 +362,18 @@
     const groups = captionGroups(cw, style);
     const cuts = new Set([0, duration]);
     if (clip.showTitle && clip.title && style.titleMode !== 'always') cuts.add(Math.min(style.titleSeconds, duration));
+    const animAll = style.animate === 'pop' || style.animate === 'reveal';
+    const emojiWords = new Set(style.emojis ? (clip.emojis || []).map((e) => e.word) : []);
+    const animated = (w) => animAll || emojiWords.has(normWord(w.t));
     if (style.subtitles) {
       for (const g of groups) {
         cuts.add(g.start);
         cuts.add(g.end);
-        if (style.highlight) for (const w of g.words) cuts.add(w.s);
+        for (const w of g.words) {
+          cuts.add(w.s);
+          // промежуточные кадры для анимации «прыжка» слова или появления эмодзи
+          if (animated(w)) for (const d of [0.04, 0.08, 0.12, 0.18]) cuts.add(w.s + d);
+        }
       }
     }
     const times = [...cuts].filter((t) => t >= 0 && t <= duration).sort((a, b) => a - b);
@@ -267,8 +382,14 @@
       const a = times[i];
       const b = times[i + 1];
       if (b - a < 0.001) continue;
-      const st = stateAt(groups, clip, style, (a + b) / 2, duration);
-      const key = `${st.gi}|${st.wi}|${st.titleOn}`;
+      const st = stateAt(groups, clip, style, a + 0.0005, duration);
+      // фаза анимации входит в ключ: пока слово «прыгает», кадры разные
+      let phase = 0;
+      if (st.gi >= 0 && st.wi >= 0 && animated(groups[st.gi].words[st.wi])) {
+        const dt = st.t - groups[st.gi].words[st.wi].s;
+        if (dt < 0.2) phase = 1 + Math.floor(dt / 0.04);
+      }
+      const key = `${st.gi}|${st.wi}|${st.titleOn}|${phase}`;
       const last = intervals[intervals.length - 1];
       if (last && last.key === key) last.b = b;
       else intervals.push({ a, b, key, st });
@@ -294,6 +415,8 @@
 
   window.ClipRender = {
     DEFAULT_STYLE,
+    PRESETS,
+    normWord,
     clipWords,
     captionGroups,
     stateAt,

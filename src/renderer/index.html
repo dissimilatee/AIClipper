@@ -153,41 +153,71 @@
 
         <div class="tab-pane" data-pane="style">
           <p class="small muted">Стиль общий для всех клипов проекта.</p>
-          <h4>Субтитры</h4>
           <label class="chk"><input type="checkbox" id="s-subtitles" /> Показывать субтитры</label>
-          <label class="field">Шрифт
-            <select id="s-font">
-              <option>Arial Black</option><option>Impact</option><option>Helvetica Neue</option><option>Avenir Next</option><option>Futura</option><option>Montserrat</option><option>Arial</option>
-            </select>
-          </label>
-          <label class="field">Размер <input id="s-size" type="range" min="0.03" max="0.08" step="0.001" /></label>
-          <label class="field">Слов в строке <input id="s-wpl" type="range" min="1" max="6" step="1" /></label>
-          <label class="field">Положение по вертикали <input id="s-posy" type="range" min="0.25" max="0.9" step="0.005" /></label>
-          <label class="chk"><input type="checkbox" id="s-upper" /> ЗАГЛАВНЫЕ БУКВЫ</label>
-          <div class="grid2">
-            <label class="field">Цвет текста <input id="s-color" type="color" /></label>
-            <label class="field">Обводка <input id="s-stroke" type="color" /></label>
+          <h4>Шаблоны</h4>
+          <div id="presets" class="presets"></div>
+          <div id="my-presets-wrap">
+            <h4>Мои шаблоны</h4>
+            <div id="my-presets" class="presets"></div>
+            <div class="num-row save-preset"><input id="s-preset-name" type="text" placeholder="Название шаблона" /><button id="s-preset-save" class="ghost small">Сохранить текущий</button></div>
           </div>
-          <label class="chk"><input type="checkbox" id="s-hl" /> Подсвечивать текущее слово</label>
-          <label class="field">Цвет подсветки <input id="s-hlcolor" type="color" /></label>
+
+          <h4>Выделение</h4>
+          <label class="chk"><input type="checkbox" id="s-kw" /> Ключевые слова другим цветом</label>
+          <label class="field">Цвет ключевых слов <input id="s-kwcolor" type="color" /></label>
+          <label class="chk"><input type="checkbox" id="s-emoji" /> Эмодзи у ключевых слов</label>
+          <p class="small muted">Ключевые слова и эмодзи подбирает ИИ. Во вкладке «Текст»: ⇧-клик по слову — отметить или снять.</p>
 
           <h4>Заголовок</h4>
           <label class="field">Когда показывать
             <select id="s-tmode"><option value="first">Первые секунды</option><option value="always">Весь клип</option></select>
           </label>
           <label class="field">Секунд <input id="s-tsec" type="range" min="1" max="15" step="0.5" /></label>
-          <label class="field">Размер <input id="s-tsize" type="range" min="0.025" max="0.06" step="0.001" /></label>
-          <label class="field">Положение по вертикали <input id="s-ty" type="range" min="0.08" max="0.9" step="0.005" /></label>
           <div class="grid2">
             <label class="field">Текст <input id="s-tcolor" type="color" /></label>
             <label class="field">Плашка <input id="s-tbg" type="color" /></label>
           </div>
+
+          <details class="fine">
+            <summary>Тонкая настройка</summary>
+            <label class="field">Вид
+              <select id="s-kind">
+                <option value="classic">Обводка</option><option value="box">Плашка на слове</option><option value="minimal">Без обводки, с тенью</option>
+                <option value="neon">Свечение</option><option value="bar">Полоса под текстом</option>
+              </select>
+            </label>
+            <label class="field">Анимация
+              <select id="s-anim"><option value="none">Без анимации</option><option value="pop">Текущее слово «прыгает»</option><option value="reveal">Слова появляются по одному</option></select>
+            </label>
+            <label class="field">Шрифт
+              <select id="s-font">
+                <option>Arial Black</option><option>Impact</option><option>Helvetica Neue</option><option>Avenir Next</option><option>Futura</option><option>Montserrat</option><option>Arial</option>
+              </select>
+            </label>
+            <label class="field">Размер <input id="s-size" type="range" min="0.025" max="0.08" step="0.001" /></label>
+            <label class="field">Слов в строке <input id="s-wpl" type="range" min="1" max="8" step="1" /></label>
+            <label class="field">Положение по вертикали <input id="s-posy" type="range" min="0.25" max="0.9" step="0.005" /></label>
+            <label class="chk"><input type="checkbox" id="s-upper" /> ЗАГЛАВНЫЕ БУКВЫ</label>
+            <div class="grid2">
+              <label class="field">Цвет текста <input id="s-color" type="color" /></label>
+              <label class="field">Обводка <input id="s-stroke" type="color" /></label>
+            </div>
+            <label class="field">Толщина обводки <input id="s-strokew" type="range" min="0" max="0.3" step="0.01" /></label>
+            <label class="chk"><input type="checkbox" id="s-hl" /> Подсвечивать текущее слово</label>
+            <div class="grid2">
+              <label class="field">Цвет подсветки <input id="s-hlcolor" type="color" /></label>
+              <label class="field">Цвет плашки слова <input id="s-boxcolor" type="color" /></label>
+            </div>
+            <label class="field">Размер заголовка <input id="s-tsize" type="range" min="0.025" max="0.06" step="0.001" /></label>
+            <label class="field">Положение заголовка <input id="s-ty" type="range" min="0.08" max="0.9" step="0.005" /></label>
+          </details>
+
           <h4>Превью</h4>
           <label class="chk"><input type="checkbox" id="s-safe" /> Показать зоны интерфейса платформ</label>
         </div>
 
         <div class="tab-pane" data-pane="text">
-          <p class="small muted">Текст речи в клипе. Клик — перейти к слову, двойной клик — исправить ошибку распознавания.</p>
+          <p class="small muted">Текст речи в клипе. Клик — перейти к слову, двойной клик — исправить ошибку распознавания, ⌥-клик — вырезать/вернуть, ⇧-клик — ключевое слово.</p>
           <div id="transcript"></div>
         </div>
       </aside>

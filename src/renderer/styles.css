@@ -183,3 +183,14 @@ input[type=checkbox] { accent-color: var(--accent); }
 .sub-box p { margin: 6px 0 0; }
 .ok-text { color: var(--ok); }
 .err-text { color: var(--err); }
+.presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.preset { border: 2px solid var(--line); border-radius: 10px; overflow: hidden; cursor: pointer; background: #000; position: relative; padding: 0; }
+.preset:hover { border-color: #4a4f5c; }
+.preset.on { border-color: var(--accent); }
+.preset canvas { display: block; width: 100%; aspect-ratio: 9 / 10; }
+.preset span { position: absolute; left: 0; right: 0; bottom: 0; font-size: 11px; padding: 3px 6px; background: rgba(0,0,0,.65); color: #fff; text-align: left; }
+.preset .del { position: absolute; top: 2px; right: 2px; padding: 0 6px; font-size: 11px; background: rgba(0,0,0,.6); border: 0; }
+.save-preset { margin-top: 8px; }
+details.fine { margin: 16px 0 6px; border: 1px solid var(--line); border-radius: 10px; padding: 4px 12px; }
+details.fine summary { cursor: pointer; padding: 8px 0; color: var(--muted); font-size: 13px; }
+#transcript span.kw { color: var(--ok); font-weight: 700; }

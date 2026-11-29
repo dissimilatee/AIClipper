@@ -15,6 +15,7 @@ const DEFAULTS = {
   minDuration: 20,
   maxDuration: 60,
   loudnorm: true,
+  customStyles: [], // свои шаблоны субтитров: [{ name, style }]
 };
 
 const file = () => path.join(app.getPath('userData'), 'settings.json');
