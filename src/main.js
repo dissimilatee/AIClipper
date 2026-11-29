@@ -43,7 +43,12 @@ function handle(channel, fn) {
 }
 
 function withWords(project) {
-  return { ...project, words: projects.loadWords(project) || [] };
+  return {
+    ...project,
+    words: projects.loadWords(project) || [],
+    peaks: projects.loadPeaks(project),
+    silences: projects.loadSilences(project),
+  };
 }
 
 handle('deps:check', () => {

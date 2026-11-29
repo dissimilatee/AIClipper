@@ -217,10 +217,113 @@ async function transcribe(project, settings, emit) {
   }
   if (!words.length) throw new Error('Речь не распознана. Проверьте, что в видео есть голос.');
   project.language = raw.result?.language || settings.language;
+  emit('transcribe', 99, 'Уточняю границы слов…');
+  const silences = await detectSilences(wav, project.dir);
+  refineWords(words, silences);
+  fs.writeFileSync(path.join(project.dir, 'silences.json'), JSON.stringify(silences));
+  await writePeaks(wav, path.join(project.dir, 'peaks.bin'));
   fs.writeFileSync(path.join(project.dir, 'transcript.json'), JSON.stringify(words));
   fs.rmSync(wav, { force: true });
   save(project);
   return words;
+}
+
+// Паузы в звуке (ffmpeg silencedetect). Используются для точных границ слов и вырезания пауз.
+async function detectSilences(wav, key) {
+  const { ffmpeg } = bins();
+  const { stderr } = await run(
+    ffmpeg,
+    ['-hide_banner', '-nostats', '-i', wav, '-af', 'silencedetect=noise=-38dB:d=0.12', '-f', 'null', '-'],
+    { key, onStderr: () => {} }
+  );
+  const out = [];
+  let start = null;
+  for (const line of stderr.split('\n')) {
+    const a = line.match(/silence_start: ([\d.]+)/);
+    const b = line.match(/silence_end: ([\d.]+)/);
+    if (a) start = Number(a[1]);
+    if (b && start != null) {
+      out.push([Math.round(start * 1000) / 1000, Math.round(Number(b[1]) * 1000) / 1000]);
+      start = null;
+    }
+  }
+  return out;
+}
+
+// whisper растягивает конец слова на следующую паузу. Подрезаем: слово кончается,
+// где началась тишина, и начинается, где тишина кончилась.
+function refineWords(words, silences) {
+  let j = 0;
+  for (const w of words) {
+    while (j < silences.length && silences[j][1] <= w.s) j++;
+    for (let k = j; k < silences.length && silences[k][0] < w.e; k++) {
+      const [a, b] = silences[k];
+      if (a >= w.s + 0.06) w.e = Math.min(w.e, a + 0.03);
+      else if (b <= w.e - 0.06) w.s = Math.max(w.s, b - 0.03);
+    }
+    if (w.e < w.s + 0.06) w.e = w.s + 0.06;
+  }
+  // Первое слово после паузы whisper часто ставит позже: речь начинается сразу после тишины.
+  let k = 0;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    while (k < silences.length && silences[k][1] <= w.s - 0.6) k++;
+    for (let m = k; m < silences.length && silences[m][1] <= w.s; m++) {
+      const [a, b] = silences[m];
+      const prevEnd = i ? words[i - 1].e : 0;
+      if (prevEnd <= a + 0.06 && w.s - b < 0.5) w.s = Math.max(prevEnd, b - 0.03);
+    }
+  }
+  // соседние слова не должны перекрываться
+  for (let i = 1; i < words.length; i++) {
+    if (words[i].s < words[i - 1].e) words[i - 1].e = Math.max(words[i - 1].s + 0.04, words[i].s);
+  }
+}
+
+// Огибающая громкости для таймлайна: 50 значений в секунду, 0..255, из 16 кГц моно WAV.
+async function writePeaks(wav, out) {
+  const RATE = 16000;
+  const PER = RATE / 50;
+  const peaks = [];
+  let max = 0;
+  let n = 0;
+  let leftover = null;
+  const stream = fs.createReadStream(wav, { start: 44, highWaterMark: 1 << 20 });
+  for await (let chunk of stream) {
+    if (leftover) {
+      chunk = Buffer.concat([leftover, chunk]);
+      leftover = null;
+    }
+    const len = chunk.length - (chunk.length % 2);
+    if (len < chunk.length) leftover = chunk.subarray(len);
+    for (let i = 0; i < len; i += 2) {
+      const v = Math.abs(chunk.readInt16LE(i));
+      if (v > max) max = v;
+      if (++n === PER) {
+        peaks.push(max);
+        max = 0;
+        n = 0;
+      }
+    }
+  }
+  // логарифмическая шкала, чтобы тихая речь тоже была видна
+  const top = Math.max(1, ...peaks.slice(0, 200000).filter((_, i) => i % 7 === 0));
+  const bytes = Buffer.alloc(peaks.length);
+  for (let i = 0; i < peaks.length; i++) {
+    const db = 20 * Math.log10(Math.max(1, peaks[i]) / top);
+    bytes[i] = Math.max(0, Math.min(255, Math.round(((db + 50) / 50) * 255)));
+  }
+  fs.writeFileSync(out, bytes);
+}
+
+function loadPeaks(project) {
+  const p = path.join(project.dir, 'peaks.bin');
+  return fs.existsSync(p) ? fs.readFileSync(p) : null;
+}
+
+function loadSilences(project) {
+  const p = path.join(project.dir, 'silences.json');
+  return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : [];
 }
 
 function loadWords(project) {
@@ -272,4 +375,4 @@ async function processProject(dir, settings, emit) {
   }
 }
 
-module.exports = { create, load, save, listAll, processProject, loadWords, saveWords, isUrl };
+module.exports = { create, load, save, listAll, processProject, loadWords, saveWords, loadPeaks, loadSilences, isUrl, detectSilences, refineWords };
