@@ -70,7 +70,8 @@ function run(cmd, args, { key, cwd, env, input, onStdout, onStderr, allowFail } 
     });
     child.on('close', (code, signal) => {
       if (key) running.get(key)?.delete(child);
-      if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+      // ffmpeg перехватывает SIGTERM и выходит с кодом 255 — поэтому смотрим на нашу пометку
+      if (child.cancelled || signal === 'SIGTERM' || signal === 'SIGKILL') {
         const e = new Error('Отменено');
         e.cancelled = true;
         return reject(e);
@@ -87,7 +88,10 @@ function run(cmd, args, { key, cwd, env, input, onStdout, onStderr, allowFail } 
 function cancel(key) {
   const set = running.get(key);
   if (!set) return false;
-  for (const child of set) child.kill('SIGTERM');
+  for (const child of set) {
+    child.cancelled = true;
+    child.kill('SIGTERM');
+  }
   return set.size > 0;
 }
 

@@ -2,11 +2,8 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 async function call(channel, ...args) {
   const r = await ipcRenderer.invoke(channel, ...args);
-  if (!r.ok) {
-    const e = new Error(r.error);
-    e.cancelled = r.cancelled;
-    throw e;
-  }
+  // contextBridge теряет свойства у Error, поэтому передаём обычный объект
+  if (!r.ok) throw { message: r.error, cancelled: Boolean(r.cancelled) };
   return r.data;
 }
 
@@ -47,6 +44,7 @@ contextBridge.exposeInMainWorld('api', {
   fileUrl: (p) => 'file://' + p.split('/').map(encodeURIComponent).join('/'),
   pathForFile: (file) => webUtils.getPathForFile(file),
   onProgress: on('project:progress'),
+  onMenu: on('menu'),
   onExportProgress: on('export:progress'),
   onModelProgress: on('models:progress'),
 });

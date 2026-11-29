@@ -50,8 +50,81 @@ function show(screen) {
 }
 let saveTimer = null;
 let changeVersion = 0; // растёт при любой правке — превью перерисовывается только при изменениях
+
+// ---------- отмена / повтор ----------
+// Снимки клипов и стиля; правки, сделанные подряд за полсекунды, — один шаг отмены.
+const undoStack = { past: [], future: [], last: null, timer: null, restoring: false };
+const snapshot = () => JSON.stringify({ clips: state.project.clips, style: state.project.style });
+function resetHistory() {
+  undoStack.past = [];
+  undoStack.future = [];
+  undoStack.last = state.project ? snapshot() : null;
+  updateUndoButtons();
+}
+function commitHistory() {
+  clearTimeout(undoStack.timer);
+  undoStack.timer = null;
+  if (!state.project || undoStack.restoring) return;
+  const now = snapshot();
+  if (now === undoStack.last) return;
+  undoStack.past.push(undoStack.last);
+  if (undoStack.past.length > 100) undoStack.past.shift();
+  undoStack.future = [];
+  undoStack.last = now;
+  updateUndoButtons();
+}
+function updateUndoButtons() {
+  $('#btn-undo').disabled = !undoStack.past.length;
+  $('#btn-redo').disabled = !undoStack.future.length;
+}
+function restore(snap) {
+  const p = state.project;
+  const data = JSON.parse(snap);
+  undoStack.restoring = true;
+  // если отмена вернула удалённый клип — выбираем его
+  const had = new Set(p.clips.map((c) => c.id));
+  const back = data.clips.find((c) => !had.has(c.id));
+  if (back) state.clipId = back.id;
+  p.clips = data.clips;
+  p.style = data.style;
+  undoStack.last = snap;
+  if (!p.clips.some((c) => c.id === state.clipId)) state.clipId = p.clips[0]?.id || null;
+  groupsCache.key = '';
+  renderClipList();
+  bindStyleForm();
+  selectClip(state.clipId);
+  scheduleSave();
+  undoStack.restoring = false;
+  updateUndoButtons();
+}
+function undo() {
+  if (undoStack.timer) commitHistory();
+  if (!undoStack.past.length) return;
+  undoStack.future.push(undoStack.last);
+  restore(undoStack.past.pop());
+}
+function redo() {
+  if (!undoStack.future.length) return;
+  undoStack.past.push(undoStack.last);
+  restore(undoStack.future.pop());
+}
+const isEditable = (el) => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+api.onMenu((cmd) => {
+  // в текстовом поле ⌘Z отменяет ввод, иначе — правку клипа
+  if (isEditable(document.activeElement)) return document.execCommand(cmd);
+  if (!$('#screen-editor').classList.contains('active')) return;
+  if (cmd === 'undo') undo();
+  else redo();
+});
+$('#btn-undo').onclick = undo;
+$('#btn-redo').onclick = redo;
+
 function scheduleSave(extra = {}) {
   changeVersion++;
+  if (!undoStack.restoring && state.project) {
+    clearTimeout(undoStack.timer);
+    undoStack.timer = setTimeout(commitHistory, 500);
+  }
   clearTimeout(saveTimer);
   const p = state.project;
   if (!p) return;
@@ -260,6 +333,7 @@ function openEditor(p) {
   renderClipList();
   bindStyleForm();
   selectClip(state.clipId);
+  resetHistory();
 }
 
 // Монтаж клипа (какие куски остаются после вырезания пауз) — кэшируется по параметрам клипа.
@@ -1035,40 +1109,81 @@ $('#btn-open-folder').onclick = () => api.openPath(state.project.dir + '/exports
 
 // ---------- экспорт ----------
 
+// Очередь экспорта: по одному клипу, с прогрессом, оставшимся временем и отменой.
+const exportQueue = { cancelled: false };
 async function exportClips(clips) {
   if (state.exporting || !clips.length) return;
   state.exporting = true;
+  exportQueue.cancelled = false;
   updateExportButton();
   $('#btn-export-one').disabled = true;
   const p = state.project;
+  const ids = clips.map((c) => c.id);
+  const lens = clips.map((c) => getTimeline(c).duration);
+  const total = lens.reduce((a, b) => a + b, 0);
+  let doneSec = 0;
+  let curIdx = 0;
+  let curPct = 0;
+  const t0 = performance.now();
   let done = 0;
   let lastPath = null;
+  const bar = $('#export-bar');
+  bar.classList.remove('hidden');
+  const paint = () => {
+    const processed = doneSec + (lens[curIdx] || 0) * (curPct / 100);
+    const el = (performance.now() - t0) / 1000;
+    const pct = total ? (processed / total) * 100 : 0;
+    $('#eb-bar').style.width = pct + '%';
+    let eta = '';
+    if (processed > 1 && el > 2) {
+      const left = Math.max(0, ((total - processed) * el) / processed);
+      eta = ` · осталось ~${fmtTime(left, false)}`;
+    }
+    $('#eb-meta').textContent = `Клип ${Math.min(curIdx + 1, clips.length)} из ${clips.length} · ${Math.round(pct)}%${eta}`;
+  };
   const off = api.onExportProgress(({ clipId, pct }) => {
-    const bar = $(`.clip[data-id="${clipId}"] .c-prog`);
-    if (bar) { bar.classList.remove('hidden'); $('i', bar).style.width = pct + '%'; }
+    curPct = pct;
+    const row = $(`.clip[data-id="${clipId}"] .c-prog`);
+    if (row) { row.classList.remove('hidden'); $('i', row).style.width = pct + '%'; }
+    paint();
   });
   try {
-    for (const c of clips) {
-      const index = p.clips.indexOf(c);
+    for (curIdx = 0; curIdx < ids.length; curIdx++) {
+      if (exportQueue.cancelled) break;
+      // клип берём заново по id: его могли поправить (или отменить правку), пока шёл экспорт
+      const c = p.clips.find((x) => x.id === ids[curIdx]);
+      if (!c) continue;
+      curPct = 0;
+      $('#eb-title').textContent = c.title || 'Без названия';
+      paint();
       const frames = await R.renderOverlayFrames(c, p.words, p.style);
-      const out = await api.exportClip({ dir: p.dir, clip: c, index, frames, key: 'export:' + p.dir });
-      c.exportedPath = out;
+      if (exportQueue.cancelled) break;
+      const out = await api.exportClip({ dir: p.dir, clip: c, index: p.clips.indexOf(c), frames, key: 'export:' + p.dir });
+      const cur = p.clips.find((x) => x.id === ids[curIdx]);
+      if (cur) cur.exportedPath = out;
       lastPath = out;
       done++;
+      doneSec += lens[curIdx];
       scheduleSave();
       renderClipList();
       if (c.id === state.clipId) fillClipForm();
     }
-    toast(`Готово: экспортировано клипов — ${done}`, 'ok', { label: 'Показать в Finder', fn: () => api.showInFolder(lastPath) });
+    if (exportQueue.cancelled) toast(`Экспорт остановлен. Готово клипов: ${done}`, 'err');
+    else toast(`Готово: экспортировано клипов — ${done}`, 'ok', { label: 'Показать в Finder', fn: () => api.showInFolder(lastPath) });
   } catch (e) {
-    toast(e.cancelled ? 'Экспорт отменён' : 'Ошибка экспорта:\n' + e.message, 'err');
+    toast(e.cancelled ? `Экспорт остановлен. Готово клипов: ${done}` : 'Ошибка экспорта:\n' + e.message, 'err');
   } finally {
     off();
     state.exporting = false;
+    bar.classList.add('hidden');
     $('#btn-export-one').disabled = false;
     if (state.project) renderClipList();
   }
 }
+$('#eb-cancel').onclick = () => {
+  exportQueue.cancelled = true;
+  api.cancelExport('export:' + state.project.dir);
+};
 $('#btn-export-all').onclick = () => exportClips(state.project.clips.filter((c) => c.selected));
 $('#btn-export-one').onclick = () => curClip() && exportClips([curClip()]);
 

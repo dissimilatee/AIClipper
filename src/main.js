@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const settings = require('./lib/settings');
@@ -237,7 +237,32 @@ handle('shell:openExternal', (url) => {
   if (/^https:\/\//.test(url)) return shell.openExternal(url);
 });
 
+// Меню: «Отменить/Повторить» отдаём в окно — там решается, отменять ввод текста или правку клипа.
+function buildMenu() {
+  const toRenderer = (cmd) => () => win && win.webContents.send('menu', cmd);
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      { role: 'appMenu' },
+      {
+        label: 'Правка',
+        submenu: [
+          { label: 'Отменить', accelerator: 'CmdOrCtrl+Z', click: toRenderer('undo') },
+          { label: 'Повторить', accelerator: 'Shift+CmdOrCtrl+Z', click: toRenderer('redo') },
+          { type: 'separator' },
+          { role: 'cut', label: 'Вырезать' },
+          { role: 'copy', label: 'Скопировать' },
+          { role: 'paste', label: 'Вставить' },
+          { role: 'selectAll', label: 'Выбрать всё' },
+        ],
+      },
+      { role: 'viewMenu' },
+      { role: 'windowMenu' },
+    ])
+  );
+}
+
 app.whenReady().then(() => {
+  buildMenu();
   createWindow();
   app.on('activate', () => BrowserWindow.getAllWindows().length === 0 && createWindow());
 });

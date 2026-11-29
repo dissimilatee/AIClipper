@@ -60,6 +60,8 @@
     <header class="ed-top">
       <button id="btn-back" class="ghost small">← Проекты</button>
       <div id="ed-name" class="ed-name"></div>
+      <button id="btn-undo" class="ghost tiny" title="Отменить (⌘Z)" disabled>↶</button>
+      <button id="btn-redo" class="ghost tiny" title="Повторить (⌘⇧Z)" disabled>↷</button>
       <div class="spacer"></div>
       <button id="btn-add-clip" class="ghost small" title="Новый клип с текущей позиции">＋ Клип вручную</button>
       <button id="btn-ai" class="ghost small">✦ Найти клипы ИИ</button>
@@ -83,6 +85,11 @@
             <div class="tl-playhead"></div>
           </div>
           <div class="tl-labels mono small"><span id="tl-from"></span><span id="tl-to"></span></div>
+        </div>
+        <div id="export-bar" class="export-bar hidden">
+          <div class="eb-text"><b id="eb-title"></b><span id="eb-meta" class="muted small"></span></div>
+          <div class="bar"><i id="eb-bar"></i></div>
+          <button id="eb-cancel" class="ghost small">Отменить</button>
         </div>
         <div class="hint small muted">Пробел — пуск/пауза · ←/→ — 1 с · I / O — начало/конец клипа · края клипа липнут к словам (⌥ — без прилипания)</div>
       </div>
