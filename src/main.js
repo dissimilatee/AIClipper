@@ -334,10 +334,33 @@ function buildMenu() {
   );
 }
 
+// Проверка обновлений: смотрим последний релиз на GitHub (никаких данных о пользователе не отправляется).
+async function checkUpdates() {
+  if (!settings.load().checkUpdates) return;
+  try {
+    const res = await fetch('https://api.github.com/repos/dissimilatee/AIClipper/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'AIClipper' },
+    });
+    if (!res.ok) return;
+    const rel = await res.json();
+    const latest = String(rel.tag_name || '').replace(/^v/, '');
+    const cmp = (a, b) => {
+      const x = a.split('.').map(Number);
+      const y = b.split('.').map(Number);
+      for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0);
+      return 0;
+    };
+    if (!latest || cmp(latest, app.getVersion()) <= 0) return;
+    const dmg = (rel.assets || []).find((a) => /arm64\.dmg$/.test(a.name));
+    send('update-available', { version: latest, notes: rel.body || '', url: rel.html_url, download: dmg ? dmg.browser_download_url : rel.html_url });
+  } catch {}
+}
+
 app.whenReady().then(() => {
   setLang(settings.load().uiLang);
   buildMenu();
   createWindow();
+  win.webContents.once('did-finish-load', () => setTimeout(checkUpdates, 3000));
   app.on('activate', () => BrowserWindow.getAllWindows().length === 0 && createWindow());
 });
 app.on('window-all-closed', () => app.quit());

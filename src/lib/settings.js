@@ -16,6 +16,8 @@ const DEFAULTS = {
   minDuration: 20,
   maxDuration: 60,
   loudnorm: true,
+  checkUpdates: true,
+  tourDone: false,
   customStyles: [], // свои шаблоны субтитров: [{ name, style }]
 };
 

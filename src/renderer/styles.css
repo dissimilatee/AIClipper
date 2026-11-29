@@ -27,6 +27,23 @@ h4 { margin: 18px 0 8px; font-size: 12px; text-transform: uppercase; letter-spac
 .end { justify-content: flex-end; }
 .spacer { flex: 1; }
 
+.update-bar { display: flex; align-items: center; gap: 8px; padding: 6px 14px; background: linear-gradient(90deg, #3a1621, #3a2416); border-bottom: 1px solid var(--line); font-size: 13px; }
+.update-bar span { flex: 1; }
+.help-q { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; margin-left: 6px; border-radius: 50%; border: 1px solid #4a4f5c; color: var(--muted); font-size: 10px; cursor: help; vertical-align: middle; }
+.help-tip { position: fixed; z-index: 80; max-width: 300px; background: #262a35; border: 1px solid #3a3f4c; border-radius: 8px; padding: 10px 12px; font-size: 12px; line-height: 1.5; box-shadow: 0 8px 30px rgba(0,0,0,.5); pointer-events: none; }
+.tour { position: fixed; inset: 0; z-index: 70; }
+.tour-hole { position: fixed; border-radius: 12px; box-shadow: 0 0 0 9999px rgba(0,0,0,.62); border: 2px solid var(--accent); transition: all .25s; pointer-events: none; }
+.tour-card { position: fixed; width: 320px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; box-shadow: 0 10px 40px rgba(0,0,0,.6); transition: all .25s; }
+.tour-card h3 { font-size: 15px; margin-bottom: 6px; }
+.tour-card p { margin: 0 0 12px; font-size: 13px; line-height: 1.5; color: #c9cdd6; }
+table.keys { width: 100%; border-collapse: collapse; margin: 8px 0 14px; font-size: 13px; }
+table.keys td { padding: 6px 4px; border-bottom: 1px solid var(--line); }
+table.keys td:first-child { white-space: nowrap; width: 1%; padding-right: 16px; }
+kbd { font-family: "SF Mono", Menlo, monospace; font-size: 12px; background: var(--panel2); border: 1px solid #3a3f4c; border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; }
+.publish .pub-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.publish .pub-row b { width: 100%; font-size: 13px; }
+.publish .chk { margin: 0 0 0 auto; }
+.clip .c-posted { font-size: 10px; color: var(--ok); margin-left: 4px; letter-spacing: .03em; }
 #titlebar { height: 38px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px 0 84px;
   -webkit-app-region: drag; border-bottom: 1px solid var(--line); background: var(--panel); }
 #titlebar button { -webkit-app-region: no-drag; }
@@ -219,3 +236,4 @@ details.fine summary { cursor: pointer; padding: 8px 0; color: var(--muted); fon
 .proc-wrap { margin: 36px auto; }
 #stages { gap: 10px; }
 #stages li { padding: 10px 14px; }
+.field > .lbl { display: inline-flex; align-items: center; }

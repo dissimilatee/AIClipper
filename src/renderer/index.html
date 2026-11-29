@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <div id="update-bar" class="update-bar hidden"><span id="ub-text"></span><button id="ub-notes" class="ghost tiny">Что нового</button><button id="ub-dl" class="primary tiny">Скачать</button><button id="ub-close" class="ghost tiny">✕</button></div>
   <div id="titlebar"><span class="logo">✂︎ AIClipper</span><button id="btn-settings" class="ghost small" title="Настройки">⚙︎ Настройки</button></div>
 
   <!-- ===== Главный экран ===== -->
@@ -129,7 +130,7 @@
             </div>
             <div id="f-duration" class="small muted"></div>
 
-            <div class="field">Темп
+            <div class="field" data-help="pacing">Темп
               <label class="chk"><input type="checkbox" id="f-cut" /> Вырезать паузы и слова-паразиты</label>
               <div class="seg" id="f-cutlevel">
                 <button data-v="soft">Мягко</button>
@@ -140,7 +141,7 @@
               <p class="small muted field-note">Во вкладке «Текст» вырезанные слова зачёркнуты. ⌥-клик по слову — вырезать или вернуть.</p>
             </div>
 
-            <div class="field">Кадрирование
+            <div class="field" data-help="framing">Кадрирование
               <div class="seg" id="f-mode">
                 <button data-v="track" title="Кадр сам следует за лицом">Слежение</button>
                 <button data-v="split" title="Два собеседника: один сверху, другой снизу">Два спикера</button>
@@ -166,6 +167,18 @@
               <button id="btn-delete-clip" class="danger ghost">Удалить</button>
             </div>
             <div id="f-exported" class="small"></div>
+            <div id="publish" class="publish hidden">
+              <h4>Публикация</h4>
+              <div class="pub-row" data-p="yt"><b>YouTube Shorts</b>
+                <button class="ghost tiny" data-copy="title">Скопировать заголовок</button><button class="ghost tiny" data-copy="desc">Скопировать описание</button>
+                <button class="ghost tiny" data-open>Открыть загрузку</button><label class="chk small"><input type="checkbox" data-posted /> выложено</label></div>
+              <div class="pub-row" data-p="tt"><b>TikTok</b>
+                <button class="ghost tiny" data-copy="text">Скопировать текст</button>
+                <button class="ghost tiny" data-open>Открыть загрузку</button><label class="chk small"><input type="checkbox" data-posted /> выложено</label></div>
+              <div class="pub-row" data-p="ig"><b>Instagram Reels</b>
+                <button class="ghost tiny" data-copy="text">Скопировать текст</button>
+                <button class="ghost tiny" data-open>Открыть загрузку</button><label class="chk small"><input type="checkbox" data-posted /> выложено</label></div>
+            </div>
           </div>
         </div>
 
@@ -180,7 +193,7 @@
             <div class="num-row save-preset"><input id="s-preset-name" type="text" placeholder="Название шаблона" /><button id="s-preset-save" class="ghost small">Сохранить текущий</button></div>
           </div>
 
-          <h4>Выделение</h4>
+          <h4 data-help="keywords">Выделение</h4>
           <label class="chk"><input type="checkbox" id="s-kw" /> Ключевые слова другим цветом</label>
           <label class="field">Цвет ключевых слов <input id="s-kwcolor" type="color" /></label>
           <label class="chk"><input type="checkbox" id="s-emoji" /> Эмодзи у ключевых слов</label>
@@ -231,7 +244,7 @@
           </details>
 
           <h4>Превью</h4>
-          <label class="chk"><input type="checkbox" id="s-safe" /> Показать зоны интерфейса платформ</label>
+          <label class="chk" data-help="safe"><input type="checkbox" id="s-safe" /> Показать зоны интерфейса платформ</label>
         </div>
 
         <div class="tab-pane" data-pane="text">
@@ -251,7 +264,7 @@
           <option value="auto">Как в системе · System</option><option value="ru">Русский</option><option value="uk">Українська</option><option value="en">English</option>
         </select>
       </label>
-      <div class="field">Как подключать ИИ (Claude)
+      <div class="field" data-help="provider">Как подключать ИИ (Claude)
         <div class="seg" id="set-provider">
           <button data-v="subscription">Подписка Claude Pro</button>
           <button data-v="api">API-ключ</button>
@@ -279,7 +292,7 @@
           <option value="auto">Как в видео</option><option value="ru">Русский</option><option value="uk">Українська</option><option value="en">English</option>
         </select>
       </label>
-      <div class="field">Модель распознавания речи (Whisper)
+      <div class="field" data-help="whisper">Модель распознавания речи (Whisper)
         <div id="set-whisper"></div>
       </div>
       <label class="field">Язык речи
@@ -298,6 +311,8 @@
       </div>
       <p class="small muted">Лимиты длины: YouTube Shorts — до 3 мин, Reels — до 3 мин, TikTok — до 10 мин. Лучше всего заходят 20–60 с.</p>
       <label class="chk"><input type="checkbox" id="set-loudnorm" /> Выравнивать громкость (−14 LUFS)</label>
+      <label class="chk"><input type="checkbox" id="set-updates" /> Проверять обновления при запуске</label>
+      <button id="set-tour" class="ghost small">Показать подсказки снова</button>
       <div class="field">Папка проектов
         <div class="num-row"><input id="set-dir" type="text" readonly /><button id="set-dir-btn" class="ghost small">Изменить</button></div>
       </div>
@@ -329,6 +344,11 @@
     </div>
   </div>
 
+  <div id="tour" class="tour hidden"><div class="tour-hole"></div><div class="tour-card"><h3 id="tour-title"></h3><p id="tour-text"></p>
+    <div class="row gap end"><span id="tour-step" class="small muted"></span><div class="spacer"></div><button id="tour-skip" class="ghost small">Пропустить</button><button id="tour-next" class="primary small">Далее</button></div></div></div>
+  <div id="modal-keys" class="modal hidden"><div class="modal-card narrow"><h2>Горячие клавиши</h2><table class="keys" id="keys-table"></table>
+    <div class="row gap end"><button id="keys-close" class="ghost">Закрыть</button></div></div></div>
+  <div id="help-tip" class="help-tip hidden"></div>
   <div id="toasts"></div>
   <video id="video" preload="auto" playsinline></video>
   <video id="thumb-video" preload="auto" playsinline muted></video>

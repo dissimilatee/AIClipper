@@ -378,6 +378,7 @@ function openEditor(p) {
   bindStyleForm();
   selectClip(state.clipId);
   resetHistory();
+  if (state.settings && !state.settings.tourDone) setTimeout(startTour, 700);
 }
 
 // Монтаж клипа (какие куски остаются после вырезания пауз) — кэшируется по параметрам клипа.
@@ -411,7 +412,7 @@ function renderClipList() {
       <canvas class="c-thumb" width="108" height="192"></canvas><div class="c-info">
       <div class="c-top"><input type="checkbox" class="c-sel" ${c.selected ? 'checked' : ''} title="${tr('Включить в экспорт')}">
       <span class="muted small">#${i + 1}</span>${c.score ? `<span class="score ${c.score >= 80 ? 'hi' : ''}">${c.score}</span>` : ''}
-      ${c.exportedPath ? `<span class="c-done">${tr('✓ экспорт')}</span>` : ''}</div>
+      ${c.exportedPath ? `<span class="c-done">${tr('✓ экспорт')}</span>` : ''}${c.posted ? `<span class="c-posted">${['yt', 'tt', 'ig'].filter((k) => c.posted[k]).map((k) => ({ yt: 'YT', tt: 'TT', ig: 'IG' })[k]).join(' ')}</span>` : ''}</div>
       <div class="c-title">${esc(c.title || tr('Без названия'))}</div>
       <div class="c-meta"><span class="mono">${fmtTime(c.start, false)}–${fmtTime(c.end, false)}</span><span>${tr('{s} с', { s: Math.round(getTimeline(c).duration) })}</span></div>
       <div class="c-prog hidden"><i></i></div></div></div>`
@@ -571,6 +572,7 @@ function fillClipForm() {
   $('#f-reason').textContent = c.reason ? tr('ИИ: {reason}', { reason: c.reason }) : '';
   $('#f-exported').innerHTML = c.exportedPath ? `${tr('Экспортирован:')} <a id="lnk-exp">${tr('показать файл')}</a>` : '';
   $('#lnk-exp') && ($('#lnk-exp').onclick = () => api.showInFolder(c.exportedPath));
+  fillPublish(c);
 }
 
 function updateClip(patch, { list = false, form = false } = {}) {
@@ -1129,6 +1131,11 @@ new ResizeObserver(() => {
 }).observe(canvas);
 
 document.addEventListener('keydown', (e) => {
+  if (e.key === '?' && $('#screen-editor').classList.contains('active') && !isEditable(document.activeElement)) {
+    e.preventDefault();
+    return showKeys();
+  }
+  if (e.key === 'Escape') $('#modal-keys').classList.add('hidden');
   if (!$('#screen-editor').classList.contains('active')) return;
   if (e.target.closest('input, textarea, select, [contenteditable=true]')) return;
   if (!$('#modal-settings').classList.contains('hidden') || !$('#modal-ai').classList.contains('hidden')) return;
@@ -1363,6 +1370,7 @@ async function openSettings() {
   $('#set-min').value = s.minDuration;
   $('#set-max').value = s.maxDuration;
   $('#set-loudnorm').checked = s.loudnorm;
+  $('#set-updates').checked = s.checkUpdates !== false;
   $('#set-dir').value = s.outputDir;
   selectedWhisper = s.whisperModel;
   renderWhisperList();
@@ -1425,6 +1433,7 @@ $('#set-save').onclick = async () => {
     minDuration: Math.max(5, Number($('#set-min').value) || 20),
     maxDuration: Math.max(6, Number($('#set-max').value) || 60),
     loudnorm: $('#set-loudnorm').checked,
+    checkUpdates: $('#set-updates').checked,
     outputDir: $('#set-dir').value,
   };
   if (patch.maxDuration <= patch.minDuration) return toast(tr('Максимальная длина должна быть больше минимальной'), 'err');
@@ -1451,6 +1460,152 @@ $('#set-save').onclick = async () => {
   }
 };
 
+// ---------- подсказки «?» ----------
+const HELP = {
+  framing: 'Как вертикальный кадр 9:16 получается из горизонтального видео. «Слежение» — окно само едет за лицом. «Два спикера» — двое собеседников один над другим. «Вручную» — неподвижное окно. «Размытый фон» — всё видео целиком, сверху и снизу размытая копия.',
+  pacing: 'Паузы длиннее заданной и слова-паразиты вырезаются, получаются быстрые склейки. «Мягко» оставляет естественные паузы, «Сильно» — максимально плотный темп. Слова и паузы не теряются из исходника — это только монтаж.',
+  keywords: 'ИИ отмечает в каждом клипе слова со смыслом: цифры, имена, эмоции. В субтитрах они выделяются цветом, а эмодзи всплывает, когда звучит слово.',
+  safe: 'Красные зоны — места, где TikTok, Reels и Shorts рисуют свои кнопки, описание и ник. Субтитры и заголовок туда лучше не ставить.',
+  provider: '«Подписка» — запросы идут через Claude Code в лимиты вашей подписки Claude Pro, бесплатно сверх неё. «API-ключ» — оплата за каждый запрос отдельно.',
+  whisper: 'Whisper распознаёт речь прямо на вашем Mac, без интернета. Large v3 Turbo лучше всего понимает русский и украинский; меньшие модели быстрее, но ошибаются чаще.',
+};
+function installHelp() {
+  const tip = $('#help-tip');
+  for (const el of $$('[data-help]')) {
+    const q = document.createElement('span');
+    q.className = 'help-q';
+    q.textContent = '?';
+    // значок ставим сразу после первого текстового узла (подписи), а не в конец блока
+    const label = [...el.childNodes].find((n) => n.nodeType === 3 && n.nodeValue.trim());
+    if (label && el.classList.contains('field')) {
+      // в колонке .field подпись и «?» держим в одной строке
+      const wrap = document.createElement('span');
+      wrap.className = 'lbl';
+      label.replaceWith(wrap);
+      wrap.append(label, q);
+    } else if (label) label.after(q);
+    else el.appendChild(q);
+    q.addEventListener('mouseenter', () => {
+      tip.textContent = tr(HELP[el.dataset.help]);
+      tip.classList.remove('hidden');
+      const r = q.getBoundingClientRect();
+      const left = Math.min(window.innerWidth - 316, Math.max(8, r.left - 140));
+      tip.style.left = left + 'px';
+      tip.style.top = r.bottom + 8 + 'px';
+      const tr2 = tip.getBoundingClientRect();
+      if (tr2.bottom > window.innerHeight - 8) tip.style.top = r.top - tr2.height - 8 + 'px';
+    });
+    q.addEventListener('mouseleave', () => tip.classList.add('hidden'));
+  }
+}
+
+// ---------- тур по редактору (один раз) ----------
+const TOUR = [
+  { sel: '#clip-list', title: 'Клипы', text: 'Здесь клипы, которые нашёл ИИ. Число — оценка вирусности. Галочка — включить в экспорт. Наведите на миниатюру, чтобы посмотреть клип.' },
+  { sel: '.preview-wrap', title: 'Превью', text: 'Так клип будет выглядеть в ленте: кадр 9:16, заголовок и субтитры. Пробел — пуск и пауза.' },
+  { sel: '#timeline', title: 'Таймлайн', text: 'Тяните края розовой области, чтобы изменить начало и конец. Края липнут к словам, тёмные места — вырезанные паузы.' },
+  { sel: '#inspector', title: 'Настройки клипа', text: 'Заголовок, кадрирование, темп и ИИ-кнопки — во вкладке «Клип». Вид субтитров — во вкладке «Стиль».' },
+  { sel: '#btn-export-all', title: 'Экспорт', text: 'Готовые MP4 1080×1920 сохраняются в папку проекта вместе с текстом для публикации.' },
+];
+let tourStep = -1;
+function startTour() {
+  tourStep = 0;
+  $('#tour').classList.remove('hidden');
+  showTourStep();
+}
+function showTourStep() {
+  const step = TOUR[tourStep];
+  const el = $(step.sel);
+  const r = el.getBoundingClientRect();
+  const pad = 6;
+  Object.assign($('.tour-hole').style, { left: r.left - pad + 'px', top: r.top - pad + 'px', width: r.width + pad * 2 + 'px', height: r.height + pad * 2 + 'px' });
+  $('#tour-title').textContent = tr(step.title);
+  $('#tour-text').textContent = tr(step.text);
+  $('#tour-step').textContent = `${tourStep + 1} / ${TOUR.length}`;
+  $('#tour-next').textContent = tourStep === TOUR.length - 1 ? tr('Понятно') : tr('Далее');
+  const card = $('.tour-card');
+  // карточку ставим рядом с подсвеченным элементом, где хватает места
+  let left = r.right + 16;
+  let top = r.top;
+  if (left + 330 > window.innerWidth) left = r.left - 336;
+  if (left < 8) { left = Math.min(window.innerWidth - 336, Math.max(8, r.left)); top = r.bottom + 16; }
+  if (top + 200 > window.innerHeight) top = Math.max(8, r.top - 210);
+  Object.assign(card.style, { left: left + 'px', top: top + 'px' });
+}
+async function endTour() {
+  $('#tour').classList.add('hidden');
+  tourStep = -1;
+  state.settings = await api.setSettings({ tourDone: true });
+}
+$('#tour-next').onclick = () => {
+  if (tourStep >= TOUR.length - 1) return endTour();
+  tourStep++;
+  showTourStep();
+};
+$('#tour-skip').onclick = endTour;
+$('#set-tour').onclick = async () => {
+  state.settings = await api.setSettings({ tourDone: false });
+  toast(tr('Подсказки покажутся при следующем открытии проекта'), 'ok');
+};
+
+// ---------- шпаргалка клавиш ----------
+function showKeys() {
+  const rows = [
+    ['Пробел', 'Пуск / пауза'], ['← →', 'Перемотка на 1 с (с ⇧ — на 0,1 с)'], ['I', 'Начало клипа в позиции курсора'],
+    ['O', 'Конец клипа в позиции курсора'], ['⌘Z  ⌘⇧Z', 'Отменить / повторить правку'], ['⌥ + клик', 'Вырезать / вернуть слово (вкладка «Текст»)'],
+    ['⇧ + клик', 'Ключевое слово (вкладка «Текст»)'], ['?', 'Эта шпаргалка'],
+  ];
+  $('#keys-table').innerHTML = rows.map(([k, d]) => `<tr><td>${k.split('  ').map((x) => `<kbd>${esc(tr(x))}</kbd>`).join(' ')}</td><td>${esc(tr(d))}</td></tr>`).join('');
+  $('#modal-keys').classList.remove('hidden');
+}
+$('#keys-close').onclick = () => $('#modal-keys').classList.add('hidden');
+
+// ---------- обновления ----------
+api.onUpdate(({ version, notes, url, download }) => {
+  $('#ub-text').textContent = tr('Доступна новая версия {v}', { v: version });
+  $('#ub-notes').onclick = () => api.openExternal(url);
+  $('#ub-dl').onclick = () => api.openExternal(download);
+  $('#ub-close').onclick = () => $('#update-bar').classList.add('hidden');
+  $('#update-bar').title = notes.slice(0, 600);
+  $('#update-bar').classList.remove('hidden');
+});
+
+// ---------- помощник публикации ----------
+const UPLOAD_URLS = { yt: 'https://www.youtube.com/upload', tt: 'https://www.tiktok.com/upload', ig: 'https://www.instagram.com/' };
+function publishText(c, kind) {
+  const tags = (c.hashtags || []).map((h) => '#' + h.replace(/^#/, ''));
+  if (kind === 'title') return (c.title || '').slice(0, 100);
+  if (kind === 'desc') return [c.caption || '', [...new Set(['#shorts', ...tags])].join(' ')].filter(Boolean).join('\n\n');
+  return [c.title, c.caption, tags.join(' ')].filter(Boolean).join('\n\n');
+}
+function fillPublish(c) {
+  const box = $('#publish');
+  box.classList.toggle('hidden', !c.exportedPath);
+  for (const row of $$('.pub-row', box)) {
+    $('[data-posted]', row).checked = Boolean(c.posted && c.posted[row.dataset.p]);
+  }
+}
+for (const row of $$('#publish .pub-row')) {
+  const pf = row.dataset.p;
+  for (const b of $$('[data-copy]', row)) {
+    b.onclick = async () => {
+      await navigator.clipboard.writeText(publishText(curClip(), b.dataset.copy));
+      toast(tr('Скопировано'), 'ok');
+    };
+  }
+  $('[data-open]', row).onclick = () => {
+    const c = curClip();
+    if (!c.exportedPath) return toast(tr('Сначала экспортируйте клип'), 'err');
+    api.openExternal(UPLOAD_URLS[pf]);
+    api.showInFolder(c.exportedPath);
+    toast(tr('Открыта страница загрузки, файл показан в Finder — перетащите его в браузер.'), 'ok');
+  };
+  $('[data-posted]', row).onchange = (e) => {
+    const c = curClip();
+    updateClip({ posted: { ...(c.posted || {}), [pf]: e.target.checked } }, { list: true });
+  };
+}
+
 // Запуск: язык интерфейса → перевод разметки → главный экран (или проект, открытый до смены языка).
 (async () => {
   try {
@@ -1458,6 +1613,7 @@ $('#set-save').onclick = async () => {
     I18n.setLang(s.uiLang);
     document.documentElement.lang = s.uiLang;
     I18n.translateDom(document.body);
+    installHelp();
     await refreshHome();
     const reopen = sessionStorage.getItem('reopen');
     sessionStorage.removeItem('reopen');

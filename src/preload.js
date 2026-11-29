@@ -46,6 +46,7 @@ contextBridge.exposeInMainWorld('api', {
   onProgress: on('project:progress'),
   onMenu: on('menu'),
   onOpenProject: on('open-project'),
+  onUpdate: on('update-available'),
   listJobs: () => call('jobs:list'),
   setExportProgress: (pct) => call('app:exportProgress', pct),
   notify: (payload) => call('app:notify', payload),
