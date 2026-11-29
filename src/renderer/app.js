@@ -444,7 +444,7 @@ const thumbCache = new Map(); // key → ImageBitmap
 const thumbQueue = [];
 let thumbBusy = false;
 let hoverThumb = null;
-const thumbKey = (c) => `${c.id}|${c.start}|${c.mode}|${c.cropX}|${c.cropY}|${c.zoom}|${c.splitSwap}|${JSON.stringify(c.split || '')}`;
+const thumbKey = (c) => `${c.id}|${c.start}|${c.mode}|${c.cropX}|${c.cropY}|${c.zoom}|${c.splitSwap}|${JSON.stringify(c.split || '')}|${JSON.stringify(c.stream || '')}`;
 
 function paintThumb(row, c) {
   const cv = $('.c-thumb', row);
@@ -562,8 +562,17 @@ function fillClipForm() {
   const showXY = c.mode === 'crop' || c.mode === 'blur';
   $('#f-cropx').closest('label').classList.toggle('hidden', !showXY);
   $('#f-cropy').closest('label').classList.toggle('hidden', !showXY);
-  $('#f-zoom').closest('label').classList.toggle('hidden', c.mode === 'split');
+  $('#f-zoom').closest('label').classList.toggle('hidden', c.mode === 'split' || c.mode === 'stream');
   $('#f-swap').classList.toggle('hidden', c.mode !== 'split');
+  $('#f-stream').classList.toggle('hidden', c.mode !== 'stream');
+  if (c.mode === 'stream') {
+    const sv = { ...ClipLayout.STREAM_DEFAULTS, ...(c.stream || {}) };
+    $('#f-camshare').value = sv.camShare;
+    $('#f-camzoom').value = sv.camZoom;
+    $('#f-gamezoom').value = sv.gameZoom;
+    $('#f-stream-swap').textContent = c.splitSwap ? tr('⇅ Вебка сверху') : tr('⇅ Вебка снизу');
+  }
+  $('#f-pos-reset').disabled = !Number.isFinite(c.capY) && !Number.isFinite(c.titleY);
   $('#f-cropx').value = c.cropX ?? 0.5;
   $('#f-cropy').value = c.cropY ?? 0.5;
   $('#f-zoom').value = c.zoom ?? 1;
@@ -579,7 +588,7 @@ function updateClip(patch, { list = false, form = false } = {}) {
   const c = curClip();
   if (!c) return;
   Object.assign(c, patch);
-  if ('start' in patch || 'end' in patch || 'title' in patch || 'mode' in patch || 'cropX' in patch || 'cropY' in patch || 'zoom' in patch || 'showTitle' in patch) {
+  if (['start', 'end', 'title', 'mode', 'cropX', 'cropY', 'zoom', 'showTitle', 'stream', 'splitSwap', 'capY', 'titleY'].some((k) => k in patch)) {
     c.exportedPath = null; // клип изменён — старый экспорт уже не соответствует
   }
   if (list) renderClipList();
@@ -595,6 +604,8 @@ function modeNote(c) {
   const a = ClipTracking.analyze(p.faces || [], c, p.width, p.height);
   if (c.mode === 'track' && a.kind === 'none') return tr('Лиц в этом отрезке не найдено — кадр стоит по центру. Попробуйте «Размытый фон».');
   if (c.mode === 'track' && c.wantSplit) return tr('Двух собеседников рядом не найдено — включено слежение за лицом.');
+  if (c.mode === 'stream' && c.stream && c.stream.auto && !c.stream.camFound) return tr('Вебку не нашёл — перетащите её на превью в нужное место.');
+  if (c.mode === 'stream' && c.stream && c.stream.auto) return tr('Вебка найдена по лицу. Её и игру можно двигать мышью на превью.');
   if (c.autoMode && c.mode === c.autoMode) return tr('Выбрано автоматически.');
   return '';
 }
@@ -606,7 +617,7 @@ function scheduleReframe(c, delay = 250) {
 }
 async function reframe(c) {
   const p = state.project;
-  if (!c || !['auto', 'track', 'split'].includes(c.mode)) return;
+  if (!c || !['auto', 'track', 'split', 'stream'].includes(c.mode)) return;
   try {
     p.faces = await api.ensureFaces(p.dir, c.start, c.end);
   } catch (e) {
@@ -689,6 +700,39 @@ $('#f-swap').onclick = () => {
   updateClip({ splitSwap: !c.splitSwap });
   scheduleReframe(c, 0);
 };
+// ---------- режим «Стрим» ----------
+function patchStream(patch, { auto = false } = {}) {
+  const c = curClip();
+  if (!c) return;
+  updateClip({ stream: { ...ClipLayout.STREAM_DEFAULTS, ...(c.stream || {}), ...patch, auto } });
+}
+$('#f-camshare').oninput = (e) => patchStream({ camShare: Number(e.target.value) }, { auto: curClip().stream?.auto !== false });
+$('#f-camzoom').oninput = (e) => patchStream({ camZoom: Number(e.target.value) });
+$('#f-gamezoom').oninput = (e) => patchStream({ gameZoom: Number(e.target.value) });
+$('#f-stream-swap').onclick = () => updateClip({ splitSwap: !curClip().splitSwap }, { form: true });
+$('#f-cam-find').onclick = () => {
+  const c = curClip();
+  c.stream = { ...(c.stream || {}), auto: true };
+  reframe(c).then(() => toast(c.stream.camFound ? tr('Вебка найдена') : tr('Лицо не найдено — поставьте вебку вручную'), c.stream.camFound ? 'ok' : 'err'));
+};
+
+// ---------- положение субтитров и заголовка ----------
+$('#f-pos-all').onclick = () => {
+  const c = curClip();
+  const pos = R.overlayPos(c, style(), state.project);
+  for (const x of state.project.clips) {
+    x.capY = pos.capY;
+    x.titleY = pos.titleY;
+    x.exportedPath = x.exportedPath && x === c ? x.exportedPath : null;
+  }
+  scheduleSave();
+  fillClipForm();
+  toast(tr('Положение текста применено ко всем клипам'), 'ok');
+};
+$('#f-pos-reset').onclick = () => {
+  updateClip({ capY: undefined, titleY: undefined }, { form: true });
+};
+
 $('#f-cropx').oninput = (e) => updateClip({ cropX: Number(e.target.value) });
 $('#f-cropy').oninput = (e) => updateClip({ cropY: Number(e.target.value) });
 $('#f-zoom').oninput = (e) => {
@@ -1064,6 +1108,117 @@ function drawTimeline() {
 })();
 
 let lastDrawKey = '';
+let overlayBoxes = { title: null, caption: null };
+let drag = null;
+
+// ---------- перетаскивание на превью ----------
+// Субтитры и заголовок — двигаются по вертикали. Видео — двигается окно кадра
+// (в «Вручную» и «Размытый фон»; в «Стрим» — отдельно вебка и игра). Колесо — масштаб.
+function canvasPoint(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: ((e.clientX - r.left) / r.width) * canvas.width, y: ((e.clientY - r.top) / r.height) * canvas.height, r };
+}
+const inBox = (b, pt) => b && pt.x >= b.x && pt.x <= b.x + b.w && pt.y >= b.y && pt.y <= b.y + b.h;
+function hitTest(pt) {
+  const c = curClip();
+  if (!c) return null;
+  const st = style();
+  if (c.showTitle !== false && inBox(overlayBoxes.title, pt)) return 'title';
+  if (st.subtitles && inBox(overlayBoxes.caption, pt)) return 'caption';
+  if (c.mode === 'crop' || c.mode === 'blur') return 'pan';
+  if (c.mode === 'stream') return 'pan';
+  return null;
+}
+function streamPart(c, ptY) {
+  const L = ClipLayout.compute(state.project.width, state.project.height, c, 0);
+  const y = (ptY / canvas.height) * ClipLayout.OUT_H;
+  return y >= L.camY0 && y < L.camY0 + L.ch ? 'cam' : 'game';
+}
+canvas.addEventListener('pointermove', (e) => {
+  if (drag) return;
+  const k = hitTest(canvasPoint(e));
+  canvas.classList.toggle('ns', k === 'title' || k === 'caption');
+  canvas.classList.toggle('grab', k === 'pan');
+});
+canvas.addEventListener('pointerdown', (e) => {
+  const c = curClip();
+  if (!c || e.button !== 0) return;
+  const pt = canvasPoint(e);
+  const kind = hitTest(pt);
+  if (!kind) return;
+  e.preventDefault();
+  canvas.setPointerCapture(e.pointerId);
+  const pos = R.overlayPos(c, style(), state.project);
+  drag = {
+    kind,
+    x0: pt.x,
+    y0: pt.y,
+    capY: pos.capY,
+    titleY: pos.titleY,
+    part: c.mode === 'stream' ? streamPart(c, pt.y) : null,
+    clip: { cropX: c.cropX ?? 0.5, cropY: c.cropY ?? 0.5, stream: { ...ClipLayout.STREAM_DEFAULTS, ...(c.stream || {}) } },
+  };
+  canvas.classList.add('dragging');
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  const c = curClip();
+  const p = state.project;
+  const pt = canvasPoint(e);
+  const kx = ClipLayout.OUT_W / canvas.width;
+  const dx = (pt.x - drag.x0) * kx; // смещение в пикселях готового кадра 1080×1920
+  const dy = (pt.y - drag.y0) * kx;
+  const cl = (v) => Math.max(0, Math.min(1, v));
+  if (drag.kind === 'caption') updateClip({ capY: +Math.max(0.08, Math.min(0.94, drag.capY + dy / ClipLayout.OUT_H)).toFixed(4) });
+  else if (drag.kind === 'title') updateClip({ titleY: +Math.max(0.05, Math.min(0.94, drag.titleY + dy / ClipLayout.OUT_H)).toFixed(4) });
+  else if (c.mode === 'crop') {
+    const L = ClipLayout.cropRect(p.width, p.height, c.zoom || 1, 0.5, 0.5);
+    const kSrc = L.sw / ClipLayout.OUT_W; // пикселей исходника на пиксель кадра
+    updateClip({
+      cropX: p.width > L.sw ? cl(drag.clip.cropX - (dx * kSrc) / (p.width - L.sw)) : 0.5,
+      cropY: p.height > L.sh ? cl(drag.clip.cropY - (dy * kSrc) / (p.height - L.sh)) : 0.5,
+    });
+  } else if (c.mode === 'blur') {
+    const L = ClipLayout.compute(p.width, p.height, { ...c, cropX: 0.5, cropY: 0.5 }, 0);
+    const fx = ClipLayout.OUT_W - L.fw;
+    const fy = ClipLayout.OUT_H - L.fh;
+    updateClip({ cropX: fx ? cl(drag.clip.cropX + dx / fx) : 0.5, cropY: fy ? cl(drag.clip.cropY + dy / fy) : 0.5 });
+  } else if (c.mode === 'stream') {
+    const s0 = drag.clip.stream;
+    const L = ClipLayout.compute(p.width, p.height, { ...c, stream: s0 }, 0);
+    if (drag.part === 'cam') {
+      const kSrc = L.cam.sw / ClipLayout.OUT_W;
+      patchStream({ camX: cl(s0.camX - (dx * kSrc) / p.width), camY: cl(s0.camY - (dy * kSrc) / p.height) });
+    } else {
+      const fx = ClipLayout.OUT_W - L.game.dw;
+      const fy = L.gh - L.game.dh;
+      patchStream({ gameX: fx ? cl(s0.gameX + dx / fx) : 0.5, gameY: fy ? cl(s0.gameY + dy / fy) : 0.5 });
+    }
+  }
+});
+const endDrag = () => {
+  if (!drag) return;
+  drag = null;
+  canvas.classList.remove('dragging');
+  changeVersion++;
+  fillClipForm();
+};
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+canvas.addEventListener('wheel', (e) => {
+  const c = curClip();
+  if (!c || !['crop', 'blur', 'stream'].includes(c.mode)) return;
+  e.preventDefault();
+  const f = Math.exp(-e.deltaY * 0.002);
+  if (c.mode === 'stream') {
+    const s0 = { ...ClipLayout.STREAM_DEFAULTS, ...(c.stream || {}) };
+    if (streamPart(c, canvasPoint(e).y) === 'cam') patchStream({ camZoom: +Math.max(1, Math.min(10, s0.camZoom * f)).toFixed(3) });
+    else patchStream({ gameZoom: +Math.max(1, Math.min(3, s0.gameZoom * f)).toFixed(3) });
+  } else updateClip({ zoom: +Math.max(1, Math.min(3, (c.zoom || 1) * f)).toFixed(3) });
+  clearTimeout(canvas._wheelT);
+  canvas._wheelT = setTimeout(fillClipForm, 150);
+}, { passive: false });
+
 function frame() {
   requestAnimationFrame(frame);
   if (!$('#screen-editor').classList.contains('active') || !state.project) return;
@@ -1090,12 +1245,36 @@ function frame() {
     } else if (next > video.currentTime + 0.03) seek(next);
   }
   const srcT = video.currentTime - c.start;
-  if (video.readyState >= 2) R.drawVideo(ctx, W, H, video, p, c, srcT);
+  // кадр ещё не готов (перемотка) — оставляем прежний, иначе текст наложится на старую картинку
+  if (video.readyState < 2) { lastDrawKey = ''; return; }
+  R.drawVideo(ctx, W, H, video, p, c, srcT);
   const groups = getGroups(c);
   const st = style();
   const t = tl.toOut(video.currentTime, true);
+  overlayBoxes = { title: null, caption: null };
   if (srcT >= 0 && srcT <= c.end - c.start) {
-    R.drawOverlay(ctx, W, H, { clip: c, groups, style: st, state: R.stateAt(groups, c, st, t, tl.duration) });
+    const ov = R.stateAt(groups, c, st, t, tl.duration);
+    overlayBoxes = R.drawOverlay(ctx, W, H, { clip: c, groups, style: st, state: ov, project: p });
+    // на паузе между фразами показываем ближайшую фразу полупрозрачной — чтобы было что перетаскивать
+    if ((video.paused || drag) && ov.gi < 0 && st.subtitles && groups.length) {
+      let gi = groups.findIndex((g) => g.start >= t);
+      if (gi < 0) gi = groups.length - 1;
+      ctx.save();
+      ctx.globalAlpha = 0.45;
+      overlayBoxes.caption = R.drawOverlay(ctx, W, H, { clip: c, groups, style: st, state: { gi, wi: -1, titleOn: false, t }, project: p }).caption;
+      ctx.restore();
+    }
+  }
+  if (drag && drag.kind !== 'pan') {
+    const b = overlayBoxes[drag.kind];
+    if (b) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(124,58,237,0.95)';
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 2;
+      ctx.strokeRect(b.x, b.y, b.w, b.h);
+      ctx.restore();
+    }
   }
   if (st.safeZones) R.drawSafeZones(ctx, W, H);
   $('#time').textContent = `${fmtTime(Math.max(0, t))} / ${fmtTime(tl.duration)}`;
@@ -1210,7 +1389,7 @@ async function exportClips(clips) {
       curPct = 0;
       $('#eb-title').textContent = c.title || tr('Без названия');
       paint();
-      const frames = await R.renderOverlayFrames(c, p.words, p.style);
+      const frames = await R.renderOverlayFrames(c, p.words, p.style, p);
       if (exportQueue.cancelled) break;
       const out = await api.exportClip({ dir: p.dir, clip: c, index: p.clips.indexOf(c), frames, key: 'export:' + p.dir });
       const cur = p.clips.find((x) => x.id === ids[curIdx]);
@@ -1462,7 +1641,8 @@ $('#set-save').onclick = async () => {
 
 // ---------- подсказки «?» ----------
 const HELP = {
-  framing: 'Как вертикальный кадр 9:16 получается из горизонтального видео. «Слежение» — окно само едет за лицом. «Два спикера» — двое собеседников один над другим. «Вручную» — неподвижное окно. «Размытый фон» — всё видео целиком, сверху и снизу размытая копия.',
+  framing: 'Как вертикальный кадр 9:16 получается из горизонтального видео. «Слежение» — окно само едет за лицом. «Два спикера» — двое собеседников один над другим. «Вручную» — неподвижное окно. «Размытый фон» — всё видео целиком, сверху и снизу размытая копия. «Стрим» — вебка на одной полосе, игра на другой; обе можно двигать мышью на превью.',
+  overlaypos: 'Потяните субтитры или заголовок мышью на превью — положение запомнится для этого клипа. Если субтитров сейчас не видно, на паузе показывается ближайшая фраза.',
   pacing: 'Паузы длиннее заданной и слова-паразиты вырезаются, получаются быстрые склейки. «Мягко» оставляет естественные паузы, «Сильно» — максимально плотный темп. Слова и паузы не теряются из исходника — это только монтаж.',
   keywords: 'ИИ отмечает в каждом клипе слова со смыслом: цифры, имена, эмоции. В субтитрах они выделяются цветом, а эмодзи всплывает, когда звучит слово.',
   safe: 'Красные зоны — места, где TikTok, Reels и Shorts рисуют свои кнопки, описание и ник. Субтитры и заголовок туда лучше не ставить.',
@@ -1560,6 +1740,19 @@ function showKeys() {
 }
 $('#keys-close').onclick = () => $('#modal-keys').classList.add('hidden');
 
+// ---------- версия ----------
+async function showAppVersion() {
+  try {
+    const info = await api.appInfo();
+    const d = info.releaseDate ? new Date(info.releaseDate + 'T12:00:00') : null;
+    const date = d && !isNaN(d) ? new Intl.DateTimeFormat(I18n.getLang(), { day: 'numeric', month: 'long', year: 'numeric' }).format(d) : '';
+    const el = $('#app-ver');
+    el.textContent = date ? tr('v{v} · обновлено {date}', { v: info.version, date }) : 'v' + info.version;
+    el.title = tr('Что нового в этой версии');
+    el.onclick = () => api.openExternal(`https://github.com/dissimilatee/AIClipper/releases/tag/v${info.version}`);
+  } catch {}
+}
+
 // ---------- обновления ----------
 api.onUpdate(({ version, notes, url, download }) => {
   $('#ub-text').textContent = tr('Доступна новая версия {v}', { v: version });
@@ -1614,6 +1807,7 @@ for (const row of $$('#publish .pub-row')) {
     document.documentElement.lang = s.uiLang;
     I18n.translateDom(document.body);
     installHelp();
+    showAppVersion();
     await refreshHome();
     const reopen = sessionStorage.getItem('reopen');
     sessionStorage.removeItem('reopen');

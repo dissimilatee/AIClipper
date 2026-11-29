@@ -237,3 +237,12 @@ details.fine summary { cursor: pointer; padding: 8px 0; color: var(--muted); fon
 #stages { gap: 10px; }
 #stages li { padding: 10px 14px; }
 .field > .lbl { display: inline-flex; align-items: center; }
+
+.app-ver { font-weight: 400; font-size: 12px; color: var(--muted, #8a8f98); margin-left: 8px; letter-spacing: 0; -webkit-app-region: no-drag; cursor: pointer; }
+.app-ver:hover { color: var(--text, #fff); }
+.seg#f-mode { flex-wrap: wrap; }
+.seg#f-mode button { flex: 1 1 30%; }
+.stream-box { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px 4px; margin: 4px 0 10px; }
+#preview.grab { cursor: grab; }
+#preview.ns { cursor: ns-resize; }
+#preview.dragging { cursor: grabbing; }

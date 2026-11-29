@@ -182,6 +182,8 @@
     const lh = px * 1.22;
     const y0 = style.posY * H - ((lines.length - 1) * lh) / 2;
 
+    const boxW = lines.length ? Math.max(...lines.map((l) => l.width)) : 0;
+    const box = { x: (W - boxW) / 2 - px * 0.4, y: y0 - lh / 2 - px * 0.2, w: boxW + px * 0.8, h: lines.length * lh + px * 0.4 };
     if (kind === 'bar' && lines.length) {
       const maxW = Math.max(...lines.map((l) => l.width));
       const padX = px * 0.6;
@@ -257,6 +259,7 @@
       }
     }
     ctx.textAlign = 'left';
+    return box;
   }
 
   function roundRect(ctx, x, y, w, h, r) {
@@ -281,6 +284,8 @@
     const padX = px * 0.5;
     const padY = px * 0.2;
     let y = style.titleY * H - ((lines.length - 1) * lh) / 2;
+    const boxW = lines.length ? Math.max(...lines.map((l) => l.width)) : 0;
+    const box = { x: (W - boxW) / 2 - padX, y: y - px / 2 - padY, w: boxW + padX * 2, h: (lines.length - 1) * lh + px + padY * 2 };
     for (const line of lines) {
       const x = (W - line.width) / 2;
       ctx.fillStyle = style.titleBg;
@@ -294,13 +299,35 @@
       }
       y += lh;
     }
+    return box;
   }
 
-  function drawOverlay(ctx, W, H, { clip, groups, style, state }) {
-    // в режиме «два спикера» субтитры стоят на линии раздела
-    if (clip.mode === 'split') style = { ...style, posY: 0.5 };
-    if (state.titleOn) drawTitle(ctx, W, H, clip.title, style);
-    if (state.gi >= 0) drawCaption(ctx, W, H, groups[state.gi], state.wi, style, clip, state.t || 0);
+  // Где стоят субтитры и заголовок у этого клипа (доли высоты кадра).
+  // Своё положение клипа (перетащили на превью) важнее; иначе в режимах «два спикера»/«Стрим»
+  // субтитры стоят на линии раздела, в остальных — по стилю проекта.
+  function overlayPos(clip, style, project) {
+    let capY = style.posY;
+    let titleY = style.titleY;
+    if (clip.mode === 'split') capY = 0.5;
+    if (clip.mode === 'stream' && project) {
+      // заголовок — на стыке вебки и игры (не закрывает лицо), субтитры — в игре
+      const L = compute(project.width, project.height, clip, 0);
+      titleY = L.boundary;
+      capY = L.camTop ? L.boundary + (1 - L.boundary) * 0.42 : L.boundary * 0.62;
+    }
+    if (Number.isFinite(clip.capY)) capY = clip.capY;
+    if (Number.isFinite(clip.titleY)) titleY = clip.titleY;
+    return { capY, titleY };
+  }
+
+  // Возвращает рамки нарисованного заголовка и субтитров (для перетаскивания на превью).
+  function drawOverlay(ctx, W, H, { clip, groups, style, state, project }) {
+    const pos = overlayPos(clip, style, project);
+    style = { ...style, posY: pos.capY, titleY: pos.titleY };
+    const boxes = { title: null, caption: null };
+    if (state.titleOn) boxes.title = drawTitle(ctx, W, H, clip.title, style);
+    if (state.gi >= 0 && groups[state.gi]) boxes.caption = drawCaption(ctx, W, H, groups[state.gi], state.wi, style, clip, state.t || 0);
+    return boxes;
   }
 
   function drawSafeZones(ctx, W, H) {
@@ -315,6 +342,20 @@
   // ---------- Видео ----------
 
   let blurCanvas = null;
+  let blurCanvas2 = null;
+  function blurFrom(video, vw, vh) {
+    if (!blurCanvas2) {
+      blurCanvas2 = document.createElement('canvas');
+      blurCanvas2.width = 180;
+      blurCanvas2.height = 220;
+    }
+    const b = blurCanvas2.getContext('2d');
+    const scale = Math.max(180 / vw, 220 / vh);
+    b.filter = 'blur(5px) brightness(0.85) saturate(1.15)';
+    b.drawImage(video, (180 - vw * scale) / 2, (220 - vh * scale) / 2, vw * scale, vh * scale);
+    b.filter = 'none';
+    return blurCanvas2;
+  }
 
   function drawVideo(ctx, W, H, video, project, clip, t = 0) {
     const L = compute(project.width, project.height, clip, t);
@@ -333,6 +374,23 @@
     }
     if (L.mode === 'crop') {
       ctx.drawImage(video, L.sx * rx, L.sy * ry, L.sw * rx, L.sh * ry, 0, 0, W, H);
+      return;
+    }
+    if (L.mode === 'stream') {
+      const { cam, game } = L;
+      const gy = L.gameY0 * k;
+      const gh = L.gh * k;
+      ctx.drawImage(video, cam.sx * rx, cam.sy * ry, cam.sw * rx, cam.sh * ry, 0, L.camY0 * k, W, L.ch * k);
+      if (!game.covered) {
+        const bc = blurFrom(video, vw, vh);
+        ctx.drawImage(bc, -W * 0.03, gy - gh * 0.03, W * 1.06, gh * 1.06);
+      }
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, gy, W, gh);
+      ctx.clip();
+      ctx.drawImage(video, game.dx * k, gy + game.dy * k, game.dw * k, game.dh * k);
+      ctx.restore();
       return;
     }
     if (!blurCanvas) {
@@ -355,7 +413,7 @@
   // ---------- Экспорт оверлея ----------
 
   // Режем клип на интервалы, внутри которых оверлей не меняется, и рисуем по PNG на интервал.
-  async function renderOverlayFrames(clip, words, style) {
+  async function renderOverlayFrames(clip, words, style, project) {
     const tl = window.ClipCuts.timeline(clip, words);
     const duration = tl.duration;
     const cw = clipWords(words, clip, tl);
@@ -404,7 +462,7 @@
       let png = cache.get(it.key);
       if (!png) {
         ctx.clearRect(0, 0, OUT_W, OUT_H);
-        drawOverlay(ctx, OUT_W, OUT_H, { clip, groups, style, state: it.st });
+        drawOverlay(ctx, OUT_W, OUT_H, { clip, groups, style, state: it.st, project });
         png = await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer();
         cache.set(it.key, png);
       }
@@ -421,6 +479,7 @@
     captionGroups,
     stateAt,
     drawOverlay,
+    overlayPos,
     drawVideo,
     drawSafeZones,
     renderOverlayFrames,

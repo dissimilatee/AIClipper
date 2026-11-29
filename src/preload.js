@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('api', {
   listJobs: () => call('jobs:list'),
   setExportProgress: (pct) => call('app:exportProgress', pct),
   notify: (payload) => call('app:notify', payload),
+  appInfo: () => call('app:info'),
   onExportProgress: on('export:progress'),
   onModelProgress: on('models:progress'),
 });

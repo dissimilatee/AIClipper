@@ -253,6 +253,10 @@ handle('app:exportProgress', (pct) => {
   updateDock();
 });
 handle('app:notify', ({ title, body, dir }) => notify(title, body, dir));
+handle('app:info', () => {
+  const pkg = require('../package.json');
+  return { version: pkg.version || app.getVersion(), releaseDate: pkg.releaseDate || null };
+});
 
 handle('project:cancel', (dir) => cancel(dir));
 

@@ -22,6 +22,67 @@
     };
   }
 
+  const STREAM_DEFAULTS = { camShare: 0.36, camX: 0.5, camY: 0.5, camZoom: 4, gameZoom: 1.35, gameX: 0.5, gameY: 0.5 };
+  const clampN = (v, a, b, d) => Math.max(a, Math.min(b, Number.isFinite(v) ? v : d));
+
+  // Режим «Стрим»: вебка (окно исходника) на одной полосе кадра, игра — на другой.
+  // Игра рисуется шириной OUT_W·gameZoom (1 = видно весь кадр игры), лишнее место заполняет её размытая копия.
+  function streamGeom(srcW, srcH, clip) {
+    const s = { ...STREAM_DEFAULTS, ...(clip.stream || {}) };
+    const camShare = clampN(s.camShare, 0.2, 0.55, 0.36);
+    const ch = even(OUT_H * camShare);
+    const gh = OUT_H - ch;
+    const camTop = !clip.splitSwap;
+    // окно вебки с пропорциями своей полосы
+    const a = OUT_W / ch;
+    let sw = srcW / clampN(s.camZoom, 1, 10, 4);
+    let sh = sw / a;
+    if (sh > srcH) {
+      sh = srcH;
+      sw = sh * a;
+    }
+    sw = Math.min(even(sw), srcW - (srcW % 2));
+    sh = Math.min(even(sh), srcH - (srcH % 2));
+    const cam = {
+      sw,
+      sh,
+      sx: even(Math.max(0, Math.min(srcW - sw, clampN(s.camX, 0, 1, 0.5) * srcW - sw / 2))),
+      sy: even(Math.max(0, Math.min(srcH - sh, clampN(s.camY, 0, 1, 0.5) * srcH - sh / 2))),
+    };
+    cam.sx = Math.min(cam.sx, srcW - sw);
+    cam.sy = Math.min(cam.sy, srcH - sh);
+    const dw = even(OUT_W * clampN(s.gameZoom, 1, 4, 1.35));
+    const dh = even((dw * srcH) / srcW);
+    const dx = Math.round((OUT_W - dw) * clampN(s.gameX, 0, 1, 0.5));
+    const dy = Math.round((gh - dh) * clampN(s.gameY, 0, 1, 0.5));
+    // видимая часть игры внутри своей полосы (в координатах полосы и исходника)
+    const vx0 = Math.max(0, dx);
+    const vy0 = Math.max(0, dy);
+    const vx1 = Math.min(OUT_W, dx + dw);
+    const vy1 = Math.min(gh, dy + dh);
+    const vis = {
+      x: vx0,
+      y: vy0,
+      w: even(vx1 - vx0),
+      h: even(vy1 - vy0),
+      sx: Math.round(((vx0 - dx) / dw) * srcW),
+      sy: Math.round(((vy0 - dy) / dh) * srcH),
+    };
+    vis.sw = Math.max(2, Math.min(srcW - vis.sx, Math.round((vis.w / dw) * srcW)));
+    vis.sh = Math.max(2, Math.min(srcH - vis.sy, Math.round((vis.h / dh) * srcH)));
+    return {
+      mode: 'stream',
+      camTop,
+      ch,
+      gh,
+      camY0: camTop ? 0 : gh,
+      gameY0: camTop ? ch : 0,
+      cam,
+      game: { dw, dh, dx, dy, vis, covered: dh >= gh && dw >= OUT_W },
+      boundary: camTop ? ch / OUT_H : gh / OUT_H,
+    };
+  }
+
   // Что и куда рисовать в момент t (секунды от начала клипа).
   // crop / track: окно 9:16 (sx,sy,sw,sh) из исходника на весь кадр.
   // blur: исходник целиком (fw×fh) поверх размытой копии, в позиции (fx,fy).
@@ -31,6 +92,7 @@
     if (clip.mode === 'split' && clip.split) {
       return { mode: 'split', top: clip.split.top, bottom: clip.split.bottom };
     }
+    if (clip.mode === 'stream') return streamGeom(srcW, srcH, clip);
     if (clip.mode === 'blur') {
       let fw = OUT_W * zoom;
       let fh = (fw * srcH) / srcW;
@@ -55,5 +117,5 @@
     return cropRect(srcW, srcH, zoom, clip.cropX, clip.cropY);
   }
 
-  return { OUT_W, OUT_H, compute, cropRect };
+  return { OUT_W, OUT_H, compute, cropRect, streamGeom, STREAM_DEFAULTS };
 });

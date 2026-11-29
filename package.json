@@ -1,7 +1,7 @@
 {
   "name": "aiclipper",
   "productName": "AIClipper",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Нарезка длинных видео в YouTube Shorts, TikTok и Reels с помощью ИИ",
   "author": "dissimilatee",
   "license": "MIT",
@@ -55,5 +55,6 @@
   "devDependencies": {
     "electron": "^45.5.0",
     "electron-builder": "^26.18.0"
-  }
+  },
+  "releaseDate": "2026-11-29"
 }

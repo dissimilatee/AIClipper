@@ -8,7 +8,7 @@
 </head>
 <body>
   <div id="update-bar" class="update-bar hidden"><span id="ub-text"></span><button id="ub-notes" class="ghost tiny">Что нового</button><button id="ub-dl" class="primary tiny">Скачать</button><button id="ub-close" class="ghost tiny">✕</button></div>
-  <div id="titlebar"><span class="logo">✂︎ AIClipper</span><button id="btn-settings" class="ghost small" title="Настройки">⚙︎ Настройки</button></div>
+  <div id="titlebar"><span class="logo">✂︎ AIClipper <span id="app-ver" class="app-ver"></span></span><button id="btn-settings" class="ghost small" title="Настройки">⚙︎ Настройки</button></div>
 
   <!-- ===== Главный экран ===== -->
   <section id="screen-home" class="screen active">
@@ -147,13 +147,32 @@
                 <button data-v="split" title="Два собеседника: один сверху, другой снизу">Два спикера</button>
                 <button data-v="crop" title="Неподвижное окно 9:16, положение задаётся вручную">Вручную</button>
                 <button data-v="blur" title="Всё видео целиком на размытом фоне">Размытый фон</button>
+                <button data-v="stream" title="Вебка на одной половине, игра на другой — для стримов и летсплеев">Стрим</button>
               </div>
               <p id="f-mode-note" class="field-note"></p>
             </div>
             <button id="f-swap" class="ghost small hidden">⇅ Поменять спикеров местами</button>
+            <div id="f-stream" class="stream-box hidden">
+              <p class="field-note">Перетащите вебку или игру мышью прямо на превью, колесо мыши — масштаб.</p>
+              <label class="field">Высота вебки <input id="f-camshare" type="range" min="0.2" max="0.55" step="0.005" /></label>
+              <label class="field">Масштаб вебки <input id="f-camzoom" type="range" min="1" max="10" step="0.05" /></label>
+              <label class="field">Масштаб игры <span class="small muted">(влево — видно всю игру)</span><input id="f-gamezoom" type="range" min="1" max="3" step="0.01" /></label>
+              <div class="row gap">
+                <button id="f-stream-swap" class="ghost small">⇅ Вебка снизу</button>
+                <button id="f-cam-find" class="ghost small">⌖ Найти вебку заново</button>
+              </div>
+            </div>
             <label class="field">Позиция по горизонтали <input id="f-cropx" type="range" min="0" max="1" step="0.005" /></label>
             <label class="field">Позиция по вертикали <input id="f-cropy" type="range" min="0" max="1" step="0.005" /></label>
             <label class="field">Масштаб <input id="f-zoom" type="range" min="1" max="3" step="0.01" /></label>
+
+            <div class="field" data-help="overlaypos">Положение текста
+              <p class="field-note">Субтитры и заголовок можно перетащить мышью прямо на превью.</p>
+              <div class="row gap">
+                <button id="f-pos-all" class="ghost small" title="Поставить субтитры и заголовок во всех клипах так же, как в этом">Как здесь — во всех клипах</button>
+                <button id="f-pos-reset" class="ghost small">↺ По умолчанию</button>
+              </div>
+            </div>
 
             <label class="field">Описание для публикации
               <textarea id="f-caption" rows="3"></textarea>

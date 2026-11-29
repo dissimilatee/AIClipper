@@ -31,6 +31,8 @@
     const faceRatio = withFace / ss.length;
     const twoRatio = withTwo / ss.length;
     if (landscape && twoRatio >= 0.5) return { kind: 'two', mode: 'split', faceRatio, twoRatio };
+    const cam = landscape && faceRatio >= 0.3 ? camGuess(ss) : null;
+    if (cam && cam.small && cam.side) return { kind: 'stream', mode: 'stream', faceRatio, twoRatio };
     if (faceRatio >= 0.3) return { kind: 'one', mode: 'track', faceRatio, twoRatio };
     return { kind: 'none', mode: landscape ? 'blur' : 'crop', faceRatio, twoRatio };
   }
@@ -144,6 +146,35 @@
     return clip.splitSwap ? { top: b, bottom: a } : { top: a, bottom: b };
   }
 
+  // Где в кадре вебка стримера: медиана самого крупного лица по клипу.
+  // small + side — лицо мелкое и сбоку/в углу, т.е. это врезка вебки поверх игры.
+  function camGuess(ss) {
+    const fs = ss.map((s) => bigFaces(s).sort((a, b) => area(b) - area(a))[0]).filter(Boolean);
+    if (!fs.length) return null;
+    const med = (fn) => {
+      const v = fs.map(fn).sort((a, b) => a - b);
+      return v[v.length >> 1];
+    };
+    const x = med(cx);
+    const y = med(cy);
+    const h = med((f) => f[3]);
+    return { x, y, h, small: h < 0.2, side: x < 0.34 || x > 0.66 || y > 0.62 || y < 0.3 };
+  }
+
+  // Режим «Стрим»: подбираем окно вебки вокруг лица (лицо ≈ 40% высоты окна, чуть выше центра).
+  function streamLayout(samples, clip, srcW, srcH, camShare = 0.36) {
+    const g = camGuess(inClip(samples, clip));
+    if (!g) return null;
+    const a = 1080 / (1920 * camShare); // пропорции полосы вебки
+    const sh = clamp(g.h * srcH * 3.2, srcH * 0.12, srcH);
+    const sw = Math.min(srcW, sh * a);
+    return {
+      camX: +g.x.toFixed(4),
+      camY: +clamp(g.y + (0.07 * sh) / srcH, 0, 1).toFixed(4),
+      camZoom: +clamp(srcW / sw, 1, 10).toFixed(3),
+    };
+  }
+
   // Пересчёт авто-режима и траекторий для клипа (мутирует clip).
   function applyToClip(clip, samples, srcW, srcH) {
     if (clip.mode === 'auto') {
@@ -153,6 +184,11 @@
       clip.autoMode = a.mode;
     }
     if (clip.mode === 'track') clip.track = trackPath(samples, clip, srcW, srcH);
+    if (clip.mode === 'stream' && (!clip.stream || clip.stream.auto !== false)) {
+      const share = (clip.stream && clip.stream.camShare) || 0.36;
+      const cam = streamLayout(samples, clip, srcW, srcH, share);
+      clip.stream = { ...(clip.stream || {}), ...(cam || {}), camShare: share, auto: true, camFound: Boolean(cam) };
+    }
     if (clip.mode === 'split') {
       clip.split = splitLayout(samples, clip, srcW, srcH);
       if (!clip.split) clip.mode = 'track';
@@ -175,5 +211,5 @@
     return out.filter(([a, b]) => b - a > 0.3);
   }
 
-  return { analyze, trackPath, at, splitLayout, applyToClip, missingRanges };
+  return { analyze, trackPath, at, splitLayout, streamLayout, applyToClip, missingRanges };
 });

@@ -29,6 +29,28 @@ function videoGraph(project, clip, tmp, duration, fps, vin = '[0:v]', tl = null)
     const c = (r) => `crop=${r.sw}:${r.sh}:${r.sx}:${r.sy},scale=${W}:${half}:flags=lanczos`;
     return `${vin}split=2[a][b];[a]${c(L.top)}[ta];[b]${c(L.bottom)}[tb];[ta][tb]vstack=inputs=2,setsar=1[base]`;
   }
+  if (L.mode === 'stream') {
+    // вебка — окно исходника на свою полосу; игра — масштабированный кадр поверх своей размытой копии
+    const { cam, game, ch, gh } = L;
+    const v = game.vis;
+    const ev = (n) => Math.max(2, Math.round(n / 2) * 2);
+    const camG = `[sa]crop=${cam.sw}:${cam.sh}:${cam.sx}:${cam.sy},scale=${W}:${ch}:flags=lanczos,setsar=1[cam]`;
+    const gameFg = `[sc]crop=${v.sw}:${v.sh}:${v.sx}:${v.sy},scale=${v.w}:${v.h}:flags=lanczos,setsar=1[gfg]`;
+    const parts = [];
+    if (game.covered) {
+      parts.push(`${vin}split=2[sa][sc]`, camG, gameFg.replace('[gfg]', '[game]'));
+    } else {
+      parts.push(
+        `${vin}split=3[sa][sb][sc]`,
+        camG,
+        `[sb]scale=${ev(W / 6)}:${ev(gh / 6)}:force_original_aspect_ratio=increase,crop=${ev(W / 6)}:${ev(gh / 6)},gblur=sigma=8,scale=${W}:${gh},eq=brightness=-0.1:saturation=1.15,setsar=1[gbg]`,
+        gameFg,
+        `[gbg][gfg]overlay=x=${v.x}:y=${v.y}[game]`
+      );
+    }
+    parts.push(L.camTop ? `[cam][game]vstack=inputs=2,setsar=1[base]` : `[game][cam]vstack=inputs=2,setsar=1[base]`);
+    return parts.join(';');
+  }
   if (L.mode === 'crop' && clip.mode === 'track' && clip.track && clip.track.length > 1) {
     // Окно двигается: на каждый кадр отправляем crop новые x/y (sendcmd).
     const lines = [];
