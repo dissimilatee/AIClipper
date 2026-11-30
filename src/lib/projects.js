@@ -50,6 +50,7 @@ function listAll(outputDir) {
         duration: p.duration,
         clips: (p.clips || []).length,
         updatedAt: p.updatedAt,
+        profile: p.profile || 'p1',
       });
     } catch {}
   }
@@ -60,7 +61,7 @@ function isUrl(s) {
   return /^https?:\/\//i.test(String(s).trim());
 }
 
-function create({ source, outputDir }) {
+function create({ source, outputDir, profile = 'p1' }) {
   const url = isUrl(source);
   const base = url ? 'YouTube' : path.parse(source).name;
   let dir = path.join(outputDir, `${stamp()} ${slug(base)}`);
@@ -77,6 +78,7 @@ function create({ source, outputDir }) {
     createdAt: Date.now(),
     clips: [],
     style: null,
+    profile,
   };
   return save(project);
 }

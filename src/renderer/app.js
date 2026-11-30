@@ -140,6 +140,7 @@ const style = () => state.project.style;
 
 async function refreshHome() {
   [state.settings, state.deps, state.claude] = await Promise.all([api.getSettings(), api.checkDeps(), api.claudeStatus()]);
+  await loadProfiles();
   renderDeps();
   const list = await api.listProjects();
   const el = $('#project-list');
@@ -155,13 +156,23 @@ async function refreshHome() {
         <div class="p-main"><div class="p-name">${esc(p.name)}</div>
         <div class="p-meta">${fmtDur(p.duration)}${p.clips ? ' · ' + tr('клипов: {n}', { n: p.clips }) : ''} · ${new Date(p.updatedAt).toLocaleString(I18n.getLang())}</div></div>
         <span class="badge ${jobs[p.dir] ? 'processing' : p.status}">${jobs[p.dir] ? tr('обработка {p}%', { p: Math.round(jobs[p.dir].overall || 0) }) : label[p.status] || p.status}</span>
+        ${profInfo ? `<select class="p-move" title="${esc(tr('Перенести в другой профиль'))}"><option value="">${tr('в профиль…')}</option>${profInfo.list.filter((x) => x.id !== profInfo.active).map((x) => `<option value="${x.id}">→ ${esc(x.name)}</option>`).join('')}</select>` : ''}
         <button class="ghost tiny del" title="${tr('Удалить проект')}">✕</button></div>`
     )
     .join('');
   $$('.proj', el).forEach((row) => {
     row.onclick = (e) => {
-      if (e.target.closest('.del')) return;
+      if (e.target.closest('.del') || e.target.closest('.p-move')) return;
       openProject(row.dataset.dir);
+    };
+    const mv = $('.p-move', row);
+    if (mv) mv.onchange = async () => {
+      if (!mv.value) return;
+      try {
+        await api.saveProject(row.dataset.dir, { profile: mv.value });
+        toast(tr('Проект перенесён в профиль «{n}»', { n: profById(mv.value).name }), 'ok');
+        refreshHome();
+      } catch (e) { toast(e.message, 'err'); }
     };
     $('.del', row).onclick = async () => {
       try {
@@ -378,6 +389,7 @@ function openEditor(p) {
   bindStyleForm();
   selectClip(state.clipId);
   resetHistory();
+  syncPostedFromStats();
   if (state.settings && !state.settings.tourDone) setTimeout(startTour, 700);
 }
 
@@ -412,7 +424,7 @@ function renderClipList() {
       <canvas class="c-thumb" width="108" height="192"></canvas><div class="c-info">
       <div class="c-top"><input type="checkbox" class="c-sel" ${c.selected ? 'checked' : ''} title="${tr('Включить в экспорт')}">
       <span class="muted small">#${i + 1}</span>${c.score ? `<span class="score ${c.score >= 80 ? 'hi' : ''}" title="${esc(tr('Оценка 1–10'))}">${(c.score / 10).toFixed(1)}</span>` : ''}
-      ${c.exportedPath ? `<span class="c-done">${tr('✓ экспорт')}</span>` : ''}${c.posted ? `<span class="c-posted">${['yt', 'tt', 'ig'].filter((k) => c.posted[k]).map((k) => ({ yt: 'YT', tt: 'TT', ig: 'IG' })[k]).join(' ')}</span>` : ''}${c.plan ? `<span class="c-plan" title="${esc(tr('Запланировано'))}">📅 ${esc(fmtPlan(c.plan))}</span>` : ''}${c.targets && PLATFORMS.some((k) => !targetsOf(c)[k]) ? `<span class="c-targets" title="${esc(tr('Куда грузить'))}">→ ${PLATFORMS.filter((k) => targetsOf(c)[k]).map((k) => PF_SHORT[k]).join(' ') || '—'}</span>` : ''}</div>
+      ${c.exportedPath ? `<span class="c-done">${tr('✓ экспорт')}</span>` : ''}${c.posted ? `<span class="c-posted">${['yt', 'tt', 'ig'].filter((k) => c.posted[k]).map((k) => ({ yt: 'YT', tt: 'TT', ig: 'IG' })[k]).join(' ')}</span>` : ''}${c.plan ? `<span class="c-plan" title="${esc(tr('Запланировано'))}">📅 ${esc(fmtPlan(c.plan))}</span>` : ''}${c.targets && PLATFORMS.some((k) => !targetsOf(c)[k]) ? `<span class="c-targets" title="${esc(tr('Куда грузить'))}">→ ${PLATFORMS.filter((k) => targetsOf(c)[k]).map((k) => PF_SHORT[k]).join(' ') || '—'}</span>` : ''}${clipViewsBadge(c)}</div>
       <div class="c-title">${esc(c.title || tr('Без названия'))}</div>
       <div class="c-meta"><span class="mono">${fmtTime(c.start, false)}–${fmtTime(c.end, false)}</span><span>${tr('{s} с', { s: Math.round(getTimeline(c).duration) })}</span></div>
       <div class="c-prog hidden"><i></i></div></div></div>`
@@ -2135,6 +2147,12 @@ function fillPublish(c) {
     row.classList.toggle('off', !t[pf]);
     $('[data-upload]', row).textContent = c.plan ? tr('Загрузить и запланировать') : tr('Загрузить');
   }
+  const pr = profById(projProfile());
+  if (pr) {
+    const acc = ['tt', 'yt', 'ig'].filter((pf) => t[pf]).map((pf) => `${PF_NAME[pf]}: ${accountText(pr, pf)}`).join(' · ');
+    $('#pub-profile').innerHTML = `${tr('Профиль «{n}»', { n: esc(pr.name) })} — ${acc || '—'} <button class="ghost tiny" id="pub-accounts">${tr('аккаунты')}</button>`;
+    $('#pub-accounts').onclick = () => $('#btn-profiles').click();
+  }
 }
 function publishReady() {
   const c = curClip();
@@ -2158,7 +2176,7 @@ for (const row of $$('#publish .pub-row')) {
     if (!c) return;
     if (!targetsOf(c)[pf]) updateClip({ targets: { ...targetsOf(c), [pf]: true } }, { list: true });
     try {
-      await api.publishOpen(pf, c.exportedPath, { texts: publishTexts(c, pf), fill: publishFill(c, pf), plan: c.plan || null, clipId: c.id });
+      await api.publishOpen(pf, c.exportedPath, { texts: publishTexts(c, pf), fill: publishFill(c, pf), plan: c.plan || null, clipId: c.id, profile: projProfile() });
       toast(tr('Окно загрузки открыто. Если нужно — войдите в аккаунт, видео прикрепится само.'), 'ok');
     } catch (e) {
       toast(e.message, 'err');
@@ -2192,6 +2210,286 @@ api.onPublish(({ platform, type, clipId }) => {
     toast(tr('{p}: отмечено как выложенное.', { p: name }), 'ok');
   }
 });
+
+// ---------- профили ----------
+// У каждого профиля свои проекты и свой вход в площадки. Клип грузится в аккаунт профиля своего проекта.
+let profInfo = null;
+const PF_NAME = { tt: 'TikTok', yt: 'YouTube', ig: 'Instagram' };
+const profById = (id) => (profInfo && profInfo.list.find((p) => p.id === id)) || (profInfo && profInfo.list[0]) || null;
+const curProfile = () => profInfo && profById(profInfo.active);
+const projProfile = () => (state.project && state.project.profile) || 'p1';
+
+async function loadProfiles() {
+  profInfo = await api.getProfiles();
+  renderProfileBar();
+  if (!$('#modal-profiles').classList.contains('hidden')) renderProfiles();
+  return profInfo;
+}
+
+function renderProfileBar() {
+  const sel = $('#prof-select');
+  sel.innerHTML = profInfo.list.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  sel.value = profInfo.active;
+  $('#projects-title').textContent = tr('Проекты — {n}', { n: curProfile().name });
+}
+
+$('#prof-select').onchange = async (e) => {
+  profInfo = await api.setActiveProfile(e.target.value);
+  renderProfileBar();
+  if ($('#screen-editor').classList.contains('active') && !state.exporting) $('#btn-back').click();
+  else refreshHome();
+  toast(tr('Профиль «{n}»', { n: curProfile().name }), 'ok');
+};
+
+function accountText(pr, pf) {
+  const a = pr.accounts && pr.accounts[pf];
+  if (!pr.login[pf]) return `<span class="muted">${tr('вход не выполнен')}</span>`;
+  const who = a ? [a.name, a.handle ? '@' + a.handle : ''].filter(Boolean).join(' ') : '';
+  return `<span class="ok-text">${tr('вход выполнен')}</span>${who ? ' · ' + esc(who) : ''}`;
+}
+
+function renderProfiles() {
+  $('#prof-cards').innerHTML = profInfo.list
+    .map(
+      (pr) => `<div class="prof-card ${pr.id === profInfo.active ? 'cur' : ''}" data-id="${pr.id}">
+      <div class="row gap prof-head"><input class="prof-name" type="text" maxlength="40" value="${esc(pr.name)}" />
+        ${pr.id === profInfo.active ? `<span class="badge ready">${tr('текущий')}</span>` : `<button class="ghost tiny" data-use>${tr('Перейти')}</button>`}</div>
+      ${['tt', 'yt', 'ig']
+        .map(
+          (pf) => `<div class="prof-acc" data-pf="${pf}"><b>${PF_NAME[pf]}</b><span class="small">${accountText(pr, pf)}</span>
+          <span class="row gap"><button class="${pr.login[pf] ? 'ghost' : 'primary'} tiny" data-login>${pr.login[pf] ? tr('Сменить аккаунт') : tr('Войти')}</button>
+          ${pr.login[pf] ? `<button class="ghost tiny danger" data-logout>${tr('Выйти')}</button>` : ''}</span></div>`
+        )
+        .join('')}
+    </div>`
+    )
+    .join('');
+  for (const card of $$('#prof-cards .prof-card')) {
+    const id = card.dataset.id;
+    const inp = $('.prof-name', card);
+    inp.onchange = async () => {
+      if (!inp.value.trim()) inp.value = profById(id).name;
+      profInfo = await api.renameProfile(id, inp.value);
+      renderProfileBar();
+    };
+    const use = $('[data-use]', card);
+    if (use) use.onclick = async () => {
+      $('#prof-select').value = id;
+      await $('#prof-select').onchange({ target: { value: id } });
+      renderProfiles();
+    };
+    for (const row of $$('.prof-acc', card)) {
+      const pf = row.dataset.pf;
+      $('[data-login]', row).onclick = async () => {
+        try {
+          // «Сменить аккаунт» = выйти и войти заново, чтобы площадка не подставила прежний
+          if (profById(id).login[pf]) {
+            if (!confirm(tr('Выйти из {p} в профиле «{n}» и войти в другой аккаунт?', { p: PF_NAME[pf], n: profById(id).name }))) return;
+            await api.profileLogout(id, pf);
+          }
+          await api.profileLogin(id, pf);
+          toast(tr('Войдите в аккаунт в открывшемся окне и закройте его.'), 'ok');
+        } catch (e) {
+          toast(e.message, 'err');
+        }
+      };
+      const out = $('[data-logout]', row);
+      if (out) out.onclick = async () => {
+        if (!confirm(tr('Выйти из {p} в профиле «{n}»?', { p: PF_NAME[pf], n: profById(id).name }))) return;
+        profInfo = await api.profileLogout(id, pf);
+        renderProfiles();
+      };
+    }
+  }
+}
+
+$('#btn-profiles').onclick = async () => {
+  await loadProfiles();
+  renderProfiles();
+  $('#modal-profiles').classList.remove('hidden');
+};
+$('#prof-close').onclick = () => $('#modal-profiles').classList.add('hidden');
+
+// окно входа закрыли: обновляем статус и сразу читаем имя аккаунта (и статистику)
+api.onProfilesChanged(async ({ id, pf }) => {
+  await loadProfiles();
+  if (profById(id).login[pf] && (pf === 'tt' || pf === 'yt')) {
+    try {
+      await api.refreshStats(id, pf);
+      await loadProfiles();
+      statsCache[id] = null;
+      if (!$('#modal-stats').classList.contains('hidden')) openStats(false);
+    } catch {}
+  }
+});
+
+// ---------- статистика ----------
+const statsCache = {}; // профиль → данные
+let statsPf = 'tt';
+let statsSort = 'date';
+
+async function statsFor(id) {
+  if (!statsCache[id]) statsCache[id] = await api.getStats(id);
+  return statsCache[id];
+}
+
+const fmtNum = (n) => (n == null ? '—' : Number(n).toLocaleString(I18n.getLang()));
+function fmtAgo(t) {
+  const m = Math.round((Date.now() - t) / 60000);
+  if (m < 1) return tr('только что');
+  if (m < 60) return tr('{n} мин назад', { n: m });
+  const h = Math.round(m / 60);
+  if (h < 48) return tr('{n} ч назад', { n: h });
+  return new Date(t).toLocaleDateString(I18n.getLang());
+}
+const er = (x) => (x.views ? ((x.likes || 0) + (x.comments || 0) + (x.shares || 0)) / x.views : null);
+const fmtPct = (v) => (v == null ? '—' : (v * 100).toFixed(1) + '%');
+
+async function openStats(auto = true) {
+  const id = profInfo.active;
+  $('#stats-title').textContent = tr('Статистика — профиль «{n}»', { n: curProfile().name });
+  $('#modal-stats').classList.remove('hidden');
+  const data = await statsFor(id);
+  renderStats(data);
+  // данные старше часа — обновляем сами (если есть вход)
+  const d = data[statsPf];
+  if (auto && curProfile().login[statsPf] && (!d || Date.now() - d.fetchedAt > 3600000)) refreshStats();
+}
+
+async function refreshStats() {
+  const id = profInfo.active;
+  const pf = statsPf;
+  const btn = $('#stats-refresh');
+  btn.disabled = true;
+  btn.textContent = tr('Обновляю…');
+  try {
+    statsCache[id] = await api.refreshStats(id, pf);
+    await loadProfiles();
+    if (profInfo.active === id) renderStats(statsCache[id]);
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+  btn.disabled = false;
+  btn.textContent = tr('Обновить');
+}
+
+function renderStats(data) {
+  for (const b of $$('#stats-tabs button')) b.classList.toggle('on', b.dataset.pf === statsPf);
+  const pr = curProfile();
+  const d = data[statsPf];
+  const head = $('#stats-acc');
+  if (!pr.login[statsPf] && !d) {
+    head.innerHTML = `${tr('В этом профиле нет входа в {p}.', { p: PF_NAME[statsPf] })} <button class="primary tiny" id="stats-login">${tr('Войти')}</button>`;
+    $('#stats-login').onclick = () => api.profileLogin(pr.id, statsPf);
+    $('#stats-sum').innerHTML = '';
+    $('#stats-table').innerHTML = '';
+    return;
+  }
+  const a = d && d.account;
+  head.innerHTML = [
+    a ? `<b>${esc([a.name, a.handle ? '@' + a.handle : ''].filter(Boolean).join(' '))}</b>` : '',
+    d ? tr('обновлено {t}', { t: fmtAgo(d.fetchedAt) }) : tr('ещё не обновлялось'),
+    pr.login[statsPf] ? '' : `<span class="err-text">${tr('вход не выполнен')}</span>`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  if (!d) {
+    $('#stats-sum').innerHTML = '';
+    $('#stats-table').innerHTML = `<tr><td class="muted">${tr('Нажмите «Обновить».')}</td></tr>`;
+    return;
+  }
+  const items = d.items || [];
+  const live = items.filter((x) => !x.scheduled);
+  const sum = (k, arr = live) => arr.reduce((s, x) => s + (x[k] || 0), 0);
+  const week = live.filter((x) => Date.now() - x.created < 7 * 86400000);
+  const gained = live.reduce((s, x) => s + (x.gain > 0 ? x.gain : 0), 0);
+  const card = (label, value, sub = '') => `<div class="st-card"><div class="st-v">${value}</div><div class="st-l">${label}</div>${sub ? `<div class="st-s">${sub}</div>` : ''}</div>`;
+  $('#stats-sum').innerHTML = [
+    card(tr('роликов'), fmtNum(live.length), items.length > live.length ? tr('+{n} запланировано', { n: items.length - live.length }) : ''),
+    card(tr('просмотров'), fmtNum(sum('views')), gained && d.prevFetchedAt ? tr('+{n} с {t}', { n: fmtNum(gained), t: fmtAgo(d.prevFetchedAt) }) : ''),
+    card(tr('в среднем на ролик'), fmtNum(live.length ? Math.round(sum('views') / live.length) : 0)),
+    card(tr('лайков'), fmtNum(sum('likes'))),
+    card(tr('комментариев'), fmtNum(sum('comments'))),
+    card(tr('вовлечённость'), fmtPct(sum('views') ? (sum('likes') + sum('comments') + sum('shares')) / sum('views') : null)).replace('class="st-card"', `class="st-card" title="${esc(tr('(лайки+комм.+репосты) / просмотры'))}"`),
+    card(tr('за 7 дней'), fmtNum(sum('views', week)), tr('{n} роликов', { n: week.length })),
+  ].join('');
+  const sorted = [...items].sort((x, y) =>
+    statsSort === 'views' ? (y.views || 0) - (x.views || 0) : statsSort === 'er' ? (er(y) || 0) - (er(x) || 0) : (y.scheduled || y.created || 0) - (x.scheduled || x.created || 0)
+  );
+  const best = Math.max(1, ...live.map((x) => x.views || 0));
+  const dt = (t) => new Date(t).toLocaleString(I18n.getLang(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  $('#stats-table').innerHTML =
+    `<tr><th></th><th>${tr('Ролик')}</th><th>${tr('Дата')}</th><th class="num">${tr('Просмотры')}</th><th class="num">${tr('Лайки')}</th><th class="num">${tr('Комм.')}</th>${statsPf === 'tt' ? `<th class="num">${tr('Репосты')}</th>` : ''}<th class="num">${tr('Вовлеч.')}</th></tr>` +
+    sorted
+      .map(
+        (x) => `<tr class="st-row" data-url="${esc(x.url)}">
+        <td class="st-cover">${x.cover ? `<img src="${esc(x.cover)}" loading="lazy" referrerpolicy="no-referrer" />` : ''}</td>
+        <td class="st-title">${esc(x.title || tr('Без названия'))}${x.private ? ` <span class="muted small">🔒 ${tr('только я')}</span>` : ''}</td>
+        <td class="small">${x.scheduled ? `📅 ${dt(x.scheduled)}` : dt(x.created)}</td>
+        <td class="num"><div class="st-bar"><i style="width:${x.scheduled ? 0 : Math.round(((x.views || 0) / best) * 100)}%"></i></div>${x.scheduled ? '—' : fmtNum(x.views)}${x.gain > 0 ? ` <span class="ok-text small">+${fmtNum(x.gain)}</span>` : ''}</td>
+        <td class="num">${x.scheduled ? '—' : fmtNum(x.likes)}</td><td class="num">${x.scheduled ? '—' : fmtNum(x.comments)}</td>
+        ${statsPf === 'tt' ? `<td class="num">${x.scheduled ? '—' : fmtNum(x.shares)}</td>` : ''}<td class="num">${x.scheduled ? '—' : fmtPct(er(x))}</td></tr>`
+      )
+      .join('');
+  for (const row of $$('#stats-table .st-row')) row.onclick = () => api.openExternal(row.dataset.url);
+  // подписанные ссылки на обложки TikTok со временем истекают — тогда просто без картинки
+  for (const img of $$('#stats-table .st-cover img')) img.addEventListener('error', () => img.replaceWith(Object.assign(document.createElement('div'), { className: 'st-nocover' })));
+}
+
+$('#btn-stats').onclick = () => openStats(true);
+$('#stats-close').onclick = () => $('#modal-stats').classList.add('hidden');
+$('#stats-refresh').onclick = refreshStats;
+$('#stats-sort').onchange = (e) => {
+  statsSort = e.target.value;
+  statsFor(profInfo.active).then(renderStats);
+};
+for (const b of $$('#stats-tabs button')) {
+  b.onclick = () => {
+    statsPf = b.dataset.pf;
+    openStats(true);
+  };
+}
+
+// клип ↔ ролик на площадке: по заголовку-хуку в начале описания
+const normT = (s) => String(s || '').toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+function clipStats(c) {
+  const data = statsCache[projProfile()];
+  if (!data || !c.title) return {};
+  const key = normT(c.title);
+  if (key.length < 6) return {};
+  const out = {};
+  for (const pf of ['tt', 'yt']) {
+    const items = (data[pf] && data[pf].items) || [];
+    const hit = items.find((x) => normT(x.title).startsWith(key));
+    if (hit) out[pf] = hit;
+  }
+  return out;
+}
+function clipViewsBadge(c) {
+  const s = clipStats(c);
+  const parts = ['tt', 'yt'].filter((pf) => s[pf]).map((pf) => `${PF_SHORT[pf]} ${s[pf].scheduled ? '📅' : '👁 ' + fmtNum(s[pf].views)}`);
+  return parts.length ? `<span class="c-views" title="${esc(tr('Статистика с площадки'))}">${parts.join(' · ')}</span>` : '';
+}
+// после загрузки статистики: найденные на площадке клипы отмечаем «выложено»
+async function syncPostedFromStats() {
+  const p = state.project;
+  if (!p) return;
+  await statsFor(projProfile()).catch(() => null);
+  let changed = false;
+  for (const c of p.clips) {
+    const s = clipStats(c);
+    for (const pf of ['tt', 'yt']) {
+      if (s[pf] && !(c.posted && c.posted[pf])) {
+        c.posted = { ...(c.posted || {}), [pf]: true };
+        changed = true;
+      }
+    }
+  }
+  if (changed) scheduleSave();
+  renderClipList();
+  const c = curClip();
+  if (c) fillPublish(c);
+}
 
 // Запуск: язык интерфейса → перевод разметки → главный экран (или проект, открытый до смены языка).
 (async () => {

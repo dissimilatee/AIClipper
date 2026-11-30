@@ -9,6 +9,8 @@ const ai = require('./lib/ai');
 const exporter = require('./lib/exporter');
 const faces = require('./lib/faces');
 const publish = require('./lib/publish');
+const profiles = require('./lib/profiles');
+const stats = require('./lib/stats');
 const { bins, cancel, run, findBin } = require('./lib/tools');
 
 let win;
@@ -177,12 +179,16 @@ handle('dialog:chooseFolder', async () => {
   return r.canceled ? null : r.filePaths[0];
 });
 
-handle('projects:list', () => projects.listAll(settings.load().outputDir));
+handle('projects:list', () => {
+  const s = settings.load();
+  const cur = profiles.active(s).id;
+  return projects.listAll(s.outputDir).filter((p) => profiles.valid(p.profile) === cur);
+});
 
 handle('project:create', (source) => {
   const s = settings.load();
   if (!projects.isUrl(source) && !fs.existsSync(source)) throw new Error(tr('Файл не найден: {path}', { path: source }));
-  return projects.create({ source, outputDir: s.outputDir });
+  return projects.create({ source, outputDir: s.outputDir, profile: profiles.active(s).id });
 });
 
 // ---------- фоновая обработка ----------
@@ -272,6 +278,7 @@ handle('project:save', (dir, patch) => {
   if (patch.clips) p.clips = patch.clips;
   if (patch.style) p.style = patch.style;
   if (patch.name) p.name = patch.name;
+  if (patch.profile) p.profile = profiles.valid(patch.profile);
   projects.save(p);
   if (patch.words) projects.saveWords(p, patch.words);
   return true;
@@ -334,6 +341,45 @@ handle('publish:open', (platform, file, opts) => {
   const clipId = opts && opts.clipId;
   return publish.open(platform, file, opts, (type) => win && !win.isDestroyed() && win.webContents.send('publish-event', { platform, type, clipId }));
 });
+// Профили: свои проекты и свой вход в площадки
+async function profilesInfo() {
+  const s = settings.load();
+  const list = profiles.list(s);
+  const out = [];
+  for (const pr of list) {
+    const st = stats.load(pr.id);
+    const accounts = {};
+    for (const pf of ['tt', 'yt']) if (st[pf] && st[pf].account) accounts[pf] = st[pf].account;
+    out.push({ ...pr, login: await profiles.status(pr.id), accounts });
+  }
+  return { list: out, active: profiles.active(s).id };
+}
+handle('profiles:get', profilesInfo);
+handle('profiles:setActive', (id) => {
+  settings.save({ activeProfile: profiles.valid(id) });
+  return profilesInfo();
+});
+handle('profiles:rename', (id, name) => {
+  const s = settings.load();
+  const list = profiles.list(s).map((p) => (p.id === id ? { ...p, name: String(name || '').trim().slice(0, 40) } : p));
+  settings.save({ profiles: list.map(({ id: i, name: n }) => ({ id: i, name: n })) });
+  return profilesInfo();
+});
+handle('profiles:login', (id, pf) => profiles.login(id, pf, () => send('profiles-changed', { id, pf })));
+handle('profiles:logout', async (id, pf) => {
+  await profiles.logout(id, pf);
+  return profilesInfo();
+});
+handle('stats:get', (id) => stats.load(id));
+handle('stats:refresh', async (id, pf) => {
+  try {
+    return await stats.refresh(id, pf);
+  } catch (e) {
+    if (e.code === 'login') throw new Error(tr('Нет входа в {p} в этом профиле — нажмите «Войти»', { p: profiles.PLATFORMS[pf].name }));
+    throw new Error(tr('Не удалось прочитать статистику {p}: {e}', { p: profiles.PLATFORMS[pf].name, e: e.message }));
+  }
+});
+
 handle('publish:browser', (platform, file, text, planned) => {
   if (text) require('electron').clipboard.writeText(text);
   publish.openInBrowser(platform, planned);

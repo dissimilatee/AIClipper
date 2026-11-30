@@ -2,13 +2,13 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob: file:; media-src 'self' file: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob: file: https:; media-src 'self' file: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
   <title>AIClipper</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div id="update-bar" class="update-bar hidden"><span id="ub-text"></span><button id="ub-notes" class="ghost tiny">Что нового</button><button id="ub-dl" class="primary tiny">Скачать</button><button id="ub-close" class="ghost tiny">✕</button></div>
-  <div id="titlebar"><span class="logo">✂︎ AIClipper <span id="app-ver" class="app-ver"></span></span><button id="btn-settings" class="ghost small" title="Настройки">⚙︎ Настройки</button></div>
+  <div id="titlebar"><span class="logo">✂︎ AIClipper <span id="app-ver" class="app-ver"></span></span><div class="tb-right"><label class="prof-pick" title="Профиль: свои проекты и свои аккаунты площадок">👤 <select id="prof-select"></select></label><button id="btn-profiles" class="ghost small">Профили и аккаунты</button><button id="btn-stats" class="ghost small">📊 Статистика</button><button id="btn-settings" class="ghost small" title="Настройки">⚙︎ Настройки</button></div></div>
 
   <!-- ===== Главный экран ===== -->
   <section id="screen-home" class="screen active">
@@ -29,7 +29,7 @@
         <div id="deps-warn"></div>
       </div>
       <div class="projects">
-        <h2>Проекты</h2>
+        <h2 id="projects-title">Проекты</h2>
         <div id="project-list"></div>
       </div>
     </div>
@@ -189,7 +189,8 @@
             <div id="f-exported" class="small"></div>
             <div id="publish" class="publish hidden">
               <h4>Публикация</h4>
-              <p class="small muted">«Загрузить» откроет страницу площадки в окне программы (войти нужно один раз), прикрепит видео и положит подпись в буфер — вставьте её (⌘V) и нажмите «Опубликовать». Не больше 3–5 клипов в день на аккаунт.</p>
+              <p class="small muted">«Загрузить» откроет страницу площадки в окне программы, прикрепит видео и впишет подпись (в TikTok — и время). Проверьте и нажмите «Опубликовать» или «Запланировать». Не больше 3–5 клипов в день на аккаунт.</p>
+              <div id="pub-profile" class="pub-profile small"></div>
               <label class="field small pub-plan">Когда выложить <span class="row gap"><input id="f-plan" type="datetime-local" /><button id="f-plan-clear" class="ghost tiny">сразу</button></span>
                 <span id="f-plan-note" class="muted small"></span></label>
               <div class="pub-row" data-p="tt"><b>TikTok</b>
@@ -388,6 +389,19 @@
     </div>
     <div class="report-wrap"><table class="report" id="plan-table"></table></div>
     <div class="row gap end"><button id="plan-clear" class="ghost">Убрать время у выбранных</button><button id="plan-make" class="ghost">Распределить выбранные</button><button id="plan-close" class="primary">Готово</button></div></div></div>
+  <div id="modal-profiles" class="modal hidden"><div class="modal-card wide"><h2>Профили и аккаунты</h2>
+    <p class="small muted">У каждого профиля свои проекты и свой вход в TikTok, YouTube и Instagram. Клип всегда загружается в аккаунт профиля, к которому относится его проект, — даже если сейчас выбран другой. Название профиля можно поменять прямо в поле.</p>
+    <div id="prof-cards" class="prof-cards"></div>
+    <div class="row gap end"><button id="prof-close" class="primary">Готово</button></div></div></div>
+  <div id="modal-stats" class="modal hidden"><div class="modal-card wide"><h2 id="stats-title">Статистика</h2>
+    <div class="row gap stats-top"><div id="stats-tabs" class="seg"><button data-pf="tt" class="on">TikTok</button><button data-pf="yt">YouTube</button></div>
+      <span id="stats-acc" class="small muted"></span><span class="grow"></span>
+      <label class="small muted">Сортировка <select id="stats-sort"><option value="date">по дате</option><option value="views">по просмотрам</option><option value="er">по вовлечённости</option></select></label>
+      <button id="stats-refresh" class="ghost small">Обновить</button></div>
+    <div id="stats-sum" class="stats-sum"></div>
+    <div class="report-wrap"><table class="report" id="stats-table"></table></div>
+    <p class="small muted">Данные берутся из TikTok Studio и YouTube Studio аккаунта этого профиля (как вы их видите сами); программа ничего там не меняет. Нажмите на ролик, чтобы открыть его. Instagram пока без статистики.</p>
+    <div class="row gap end"><button id="stats-close" class="primary">Закрыть</button></div></div></div>
   <div id="help-tip" class="help-tip hidden"></div>
   <div id="toasts"></div>
   <video id="video" preload="auto" playsinline></video>

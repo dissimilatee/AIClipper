@@ -21,6 +21,8 @@ const DEFAULTS = {
   checkUpdates: true,
   tourDone: false,
   customStyles: [], // свои шаблоны субтитров: [{ name, style }]
+  profiles: [], // [{ id: 'p1'|'p2'|'p3', name }] — свои названия профилей
+  activeProfile: 'p1',
 };
 
 const file = () => path.join(app.getPath('userData'), 'settings.json');

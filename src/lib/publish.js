@@ -8,6 +8,7 @@ const path = require('path');
 const fs = require('fs');
 const { BaseWindow, WebContentsView, clipboard, shell, ipcMain } = require('electron');
 const { t: tr, getLang } = require('../shared/i18n');
+const profiles = require('./profiles');
 
 const PAGES = {
   tt: { url: 'https://www.tiktok.com/tiktokstudio/upload', name: 'TikTok', maxDays: 30, minMin: 15 },
@@ -15,9 +16,8 @@ const PAGES = {
   // Reels по расписанию с компьютера — через Meta Business Suite (Instagram связан со страницей Facebook)
   ig: { url: 'https://www.instagram.com/', planUrl: 'https://business.facebook.com/latest/', name: 'Instagram Reels', maxDays: 29, minMin: 20 },
 };
-const PARTITION = 'persist:publish';
 const BAR = 66;
-const sessions = {}; // platform → { win, site, bar, clipId, onEvent, reset }
+const sessions = {}; // 'профиль:площадка' → { win, site, bar, clipId, onEvent, reset }
 
 // Прикрепляем файл к первому полю <input type=file>, которое принимает видео (в т.ч. внутри shadow DOM).
 async function attachFile(wc, file) {
@@ -178,21 +178,23 @@ ipcMain.on('pubbar', (e, action, arg) => {
   else if (action === 'posted') s.onEvent('posted');
 });
 
-// opts: { texts: [{ label, text }], plan: ISO | null, clipId }; onEvent(type): 'attached' | 'posted' | 'closed'
+// opts: { texts: [{ label, text }], plan: ISO | null, clipId, profile }; onEvent(type): 'attached' | 'posted' | 'closed'
 function open(platform, file, opts = {}, onEvent = () => {}) {
   const page = PAGES[platform];
   if (!page) throw new Error('unknown platform');
   const texts = opts.texts || [];
   if (texts[0]) clipboard.writeText(texts[0].text);
-  const old = sessions[platform];
+  const prof = profiles.list().find((x) => x.id === profiles.valid(opts.profile));
+  const key = prof.id + ':' + platform;
+  const old = sessions[key];
   if (old && !old.win.isDestroyed()) old.win.close();
 
   const plan = planInfo(platform, opts.plan);
-  const win = new BaseWindow({ width: 1240, height: 900, title: tr('Загрузка в {p}', { p: page.name }), backgroundColor: '#16161c' });
+  const win = new BaseWindow({ width: 1240, height: 900, title: tr('Загрузка в {p}', { p: page.name }) + ' — ' + tr('профиль «{n}»', { n: prof.name }), backgroundColor: '#16161c' });
   const bar = new WebContentsView({
     webPreferences: { preload: path.join(__dirname, '..', 'publish-bar', 'preload.js'), sandbox: true, contextIsolation: true },
   });
-  const site = new WebContentsView({ webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true } });
+  const site = new WebContentsView({ webPreferences: { session: profiles.sessionFor(prof.id), sandbox: true, contextIsolation: true } });
   win.contentView.addChildView(bar);
   win.contentView.addChildView(site);
   const layout = () => {
@@ -205,15 +207,12 @@ function open(platform, file, opts = {}, onEvent = () => {}) {
 
   const wc = site.webContents;
   // окна входа (Google, Apple, Facebook…) открываем рядом в той же сессии
-  wc.setWindowOpenHandler(({ url }) => {
-    if (!/^https:\/\//.test(url)) return { action: 'deny' };
-    return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 720, webPreferences: { partition: PARTITION, sandbox: true } } };
-  });
+  wc.setWindowOpenHandler(profiles.popupHandler(prof.id));
 
   const setState = (text, ok = false) => !bar.webContents.isDestroyed() && bar.webContents.send('pubbar-state', { text, ok });
   bar.webContents.on('did-finish-load', () => {
     bar.webContents.send('pubbar-init', {
-      name: page.name,
+      name: page.name + ' · ' + tr('профиль «{n}»', { n: prof.name }),
       texts,
       plan,
       hint: hintFor(platform, Boolean(plan)),
@@ -260,10 +259,10 @@ function open(platform, file, opts = {}, onEvent = () => {}) {
       tick();
     },
   };
-  sessions[platform] = sess;
+  sessions[key] = sess;
   win.on('closed', () => {
     clearInterval(timer);
-    if (sessions[platform] === sess) delete sessions[platform];
+    if (sessions[key] === sess) delete sessions[key];
     for (const v of [bar, site]) if (!v.webContents.isDestroyed()) v.webContents.close();
     onEvent('closed');
   });
