@@ -15,6 +15,7 @@ const DEFAULTS = {
   clipCount: 10,
   minDuration: 20,
   maxDuration: 45,
+  planTimes: '12:00, 16:00, 20:00', // план публикаций: время выкладки за день (3–5 клипов в день)
   rulesVersion: 1, // 1 — настройки по «Правилам клипа» (10 клипов, 20–45 с)
   loudnorm: true,
   checkUpdates: true,

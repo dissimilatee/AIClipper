@@ -519,7 +519,7 @@ async function frameClips(project, onProgress, key = project.dir) {
     console.error('face analysis failed', e);
   }
   for (const c of todo) {
-    Tracking.applyToClip(c, data.samples, project.width, project.height);
+    Tracking.applyToClip(c, data.samples, project.width, project.height, data.boxes);
     if (c.mode === 'auto') c.mode = 'crop'; // анализ недоступен
   }
   save(project);

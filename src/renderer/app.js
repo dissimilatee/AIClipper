@@ -412,7 +412,7 @@ function renderClipList() {
       <canvas class="c-thumb" width="108" height="192"></canvas><div class="c-info">
       <div class="c-top"><input type="checkbox" class="c-sel" ${c.selected ? 'checked' : ''} title="${tr('Включить в экспорт')}">
       <span class="muted small">#${i + 1}</span>${c.score ? `<span class="score ${c.score >= 80 ? 'hi' : ''}" title="${esc(tr('Оценка 1–10'))}">${(c.score / 10).toFixed(1)}</span>` : ''}
-      ${c.exportedPath ? `<span class="c-done">${tr('✓ экспорт')}</span>` : ''}${c.posted ? `<span class="c-posted">${['yt', 'tt', 'ig'].filter((k) => c.posted[k]).map((k) => ({ yt: 'YT', tt: 'TT', ig: 'IG' })[k]).join(' ')}</span>` : ''}</div>
+      ${c.exportedPath ? `<span class="c-done">${tr('✓ экспорт')}</span>` : ''}${c.posted ? `<span class="c-posted">${['yt', 'tt', 'ig'].filter((k) => c.posted[k]).map((k) => ({ yt: 'YT', tt: 'TT', ig: 'IG' })[k]).join(' ')}</span>` : ''}${c.plan ? `<span class="c-plan" title="${esc(tr('Запланировано'))}">📅 ${esc(fmtPlan(c.plan))}</span>` : ''}${c.targets && PLATFORMS.some((k) => !targetsOf(c)[k]) ? `<span class="c-targets" title="${esc(tr('Куда грузить'))}">→ ${PLATFORMS.filter((k) => targetsOf(c)[k]).map((k) => PF_SHORT[k]).join(' ') || '—'}</span>` : ''}</div>
       <div class="c-title">${esc(c.title || tr('Без названия'))}</div>
       <div class="c-meta"><span class="mono">${fmtTime(c.start, false)}–${fmtTime(c.end, false)}</span><span>${tr('{s} с', { s: Math.round(getTimeline(c).duration) })}</span></div>
       <div class="c-prog hidden"><i></i></div></div></div>`
@@ -534,6 +534,8 @@ function selectClip(id) {
   seek(c.start);
   fillClipForm();
   renderTranscript();
+  // клипы из версий до 1.4: вебка подбиралась без рамки — пересчитываем по-новому
+  if (c.mode === 'stream' && c.stream && c.stream.auto !== false && !('camBox' in c.stream)) scheduleReframe(c, 0);
 }
 
 function seek(t) {
@@ -606,10 +608,12 @@ function updateClip(patch, { list = false, form = false } = {}) {
 function modeNote(c) {
   if (c.mode === 'auto') return tr('Подбираю кадр…');
   const p = state.project;
-  const a = ClipTracking.analyze(p.faces || [], c, p.width, p.height);
+  const a = ClipTracking.analyze(p.faces || [], c, p.width, p.height, p.camBoxes);
   if (c.mode === 'track' && a.kind === 'none') return tr('Лиц в этом отрезке не найдено — кадр стоит по центру. Попробуйте «Размытый фон».');
   if (c.mode === 'track' && c.wantSplit) return tr('Двух собеседников рядом не найдено — включено слежение за лицом.');
   if (c.mode === 'stream' && c.stream && c.stream.auto && !c.stream.camFound) return tr('Вебку не нашёл — перетащите её на превью в нужное место.');
+  if (c.mode === 'stream' && c.stream && c.stream.auto && c.stream.camFallback) return tr('В этом отрезке лицо в вебке не видно — взял место вебки из остального стрима. Проверьте превью.');
+  if (c.mode === 'stream' && c.stream && c.stream.auto && c.stream.camBox) return tr('Рамка вебки найдена — вебка видна целиком. Её и игру можно двигать мышью на превью.');
   if (c.mode === 'stream' && c.stream && c.stream.auto) return tr('Вебка найдена по лицу. Её и игру можно двигать мышью на превью.');
   if (c.autoMode && c.mode === c.autoMode) return tr('Выбрано автоматически.');
   return '';
@@ -624,12 +628,14 @@ async function reframe(c) {
   const p = state.project;
   if (!c || !['auto', 'track', 'split', 'stream'].includes(c.mode)) return;
   try {
-    p.faces = await api.ensureFaces(p.dir, c.start, c.end);
+    const r = await api.ensureFaces(p.dir, c.start, c.end);
+    p.faces = r.samples;
+    p.camBoxes = r.boxes;
   } catch (e) {
     toast(tr('Не удалось проанализировать лица: {msg}', { msg: e.message }), 'err');
   }
   const wanted = c.mode;
-  ClipTracking.applyToClip(c, p.faces || [], p.width, p.height);
+  ClipTracking.applyToClip(c, p.faces || [], p.width, p.height, p.camBoxes);
   if (c.mode === 'auto') c.mode = 'crop';
   c.wantSplit = wanted === 'split' && c.mode !== 'split';
   if (c.id === state.clipId) fillClipForm();
@@ -711,13 +717,20 @@ function patchStream(patch, { auto = false } = {}) {
   if (!c) return;
   updateClip({ stream: { ...ClipLayout.STREAM_DEFAULTS, ...(c.stream || {}), ...patch, auto } });
 }
-$('#f-camshare').oninput = (e) => patchStream({ camShare: Number(e.target.value) }, { auto: curClip().stream?.auto !== false });
+$('#f-camshare').oninput = (e) => {
+  const c = curClip();
+  const p = state.project;
+  const auto = c.stream?.auto !== false;
+  patchStream({ camShare: Number(e.target.value), shareSet: true }, { auto });
+  // вебка в авто-режиме подстраивается под новую высоту полосы, чтобы оставаться целиком в кадре
+  if (auto) ClipTracking.applyToClip(c, p.faces || [], p.width, p.height, p.camBoxes);
+};
 $('#f-camzoom').oninput = (e) => patchStream({ camZoom: Number(e.target.value) });
 $('#f-gamezoom').oninput = (e) => patchStream({ gameZoom: Number(e.target.value) });
 $('#f-stream-swap').onclick = () => updateClip({ splitSwap: !curClip().splitSwap }, { form: true });
 $('#f-cam-find').onclick = () => {
   const c = curClip();
-  c.stream = { ...(c.stream || {}), auto: true };
+  c.stream = { ...(c.stream || {}), auto: true, shareSet: false };
   reframe(c).then(() => toast(c.stream.camFound ? tr('Вебка найдена') : tr('Лицо не найдено — поставьте вебку вручную'), c.stream.camFound ? 'ok' : 'err'));
 };
 
@@ -1397,7 +1410,9 @@ async function captionsOffFace(c) {
   const st = style();
   if (!st.subtitles) return null;
   try {
-    p.faces = await api.ensureFaces(p.dir, c.start, c.end);
+    const r = await api.ensureFaces(p.dir, c.start, c.end);
+    p.faces = r.samples;
+    p.camBoxes = r.boxes;
   } catch {}
   const { boxes, samples } = facesInFrame(c);
   if (!samples || !boxes.length) return null;
@@ -1892,19 +1907,243 @@ api.onUpdate(({ version, notes, url, download }) => {
 });
 
 // ---------- помощник публикации ----------
-const UPLOAD_URLS = { yt: 'https://www.youtube.com/upload', tt: 'https://www.tiktok.com/upload', ig: 'https://www.instagram.com/' };
+// Подпись по правилам: хук / @ник / 3–5 хэштегов / текст кампании.
 function publishText(c, kind) {
-  const tags = (c.hashtags || []).map((h) => '#' + h.replace(/^#/, ''));
-  if (kind === 'title') return (c.title || '').slice(0, 100);
-  if (kind === 'desc') return [c.caption || '', [...new Set(['#shorts', ...tags])].join(' ')].filter(Boolean).join('\n\n');
-  return [c.title, c.caption, tags.join(' ')].filter(Boolean).join('\n\n');
+  const st = style();
+  const tags = (c.hashtags || []).slice(0, 5).map((h) => '#' + String(h).replace(/^#/, ''));
+  const nick = R.handleText(st.handle) || '';
+  const campaign = (st.campaign || '').trim();
+  const hook = String(c.title || '').toLocaleUpperCase();
+  if (kind === 'title') return hook.slice(0, 100);
+  if (kind === 'desc') return [nick, campaign, [...new Set([...tags, '#shorts'])].join(' ')].filter(Boolean).join('\n\n');
+  return [hook, nick, tags.join(' '), campaign].filter(Boolean).join('\n');
 }
+// Что программа сама впишет на странице площадки. TikTok: хэштеги в последней строке
+// (после них не нужен Enter, который выбрал бы подсказку).
+function publishFill(c, pf) {
+  const st = style();
+  const tags = (c.hashtags || []).slice(0, 5).map((h) => '#' + String(h).replace(/^#/, ''));
+  const hook = String(c.title || '').toLocaleUpperCase();
+  const nick = R.handleText(st.handle) || '';
+  const campaign = (st.campaign || '').trim();
+  if (pf === 'yt') return { title: publishText(c, 'title'), desc: publishText(c, 'desc') };
+  if (pf === 'tt') return { lines: [hook, nick, campaign, tags.join(' ')].filter(Boolean) };
+  return { text: publishText(c, 'text') };
+}
+// Что показать на панели окна загрузки: кнопки копирования (первая уже в буфере)
+function publishTexts(c, pf) {
+  if (pf === 'yt') return [{ label: tr('Заголовок'), text: publishText(c, 'title') }, { label: tr('Описание'), text: publishText(c, 'desc') }];
+  return [{ label: tr('Подпись'), text: publishText(c, 'text') }];
+}
+
+// ---------- план публикаций ----------
+const pad2 = (n) => String(n).padStart(2, '0');
+const localIso = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+function fmtPlan(iso, long = false) {
+  const d = new Date(iso);
+  if (isNaN(d)) return '';
+  const loc = { ru: 'ru-RU', uk: 'uk-UA', en: 'en-GB' }[I18n.getLang()] || 'ru-RU';
+  const day = long ? d.toLocaleDateString(loc, { weekday: 'short', day: 'numeric', month: 'long' }) : `${d.getDate()}.${pad2(d.getMonth() + 1)}`;
+  return `${day} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+function parseTimes(str) {
+  const out = [];
+  for (const m of String(str || '').matchAll(/(\d{1,2})[:.](\d{2})/g)) {
+    const h = Number(m[1]);
+    const mi = Number(m[2]);
+    if (h < 24 && mi < 60) out.push(`${pad2(h)}:${pad2(mi)}`);
+  }
+  return [...new Set(out)].sort();
+}
+// Куда грузить клип: по умолчанию во все три площадки, но можно выключить любую.
+const PLATFORMS = ['tt', 'yt', 'ig'];
+const PF_SHORT = { tt: 'TT', yt: 'YT', ig: 'IG' };
+const targetsOf = (c) => ({ tt: true, yt: true, ig: true, ...(c.targets || {}) });
+const isPosted = (c) => Boolean(c.posted && PLATFORMS.some((k) => c.posted[k] && targetsOf(c)[k]));
+
+// Предупреждения по окнам планирования площадок (TikTok — 30 дней, Reels — 29) — только для выбранных площадок
+function planWarn(iso, c) {
+  const d = new Date(iso);
+  const days = (d - Date.now()) / 86400000;
+  if (days < 0.01) return tr('время уже прошло');
+  const t = c ? targetsOf(c) : { tt: true, ig: true };
+  const notes = [];
+  if (t.tt && days > 30) notes.push(tr('в TikTok загрузить не раньше {d}', { d: fmtPlan(localIso(new Date(d - 30 * 86400000))).split(' ')[0] }));
+  if (t.ig && days > 29) notes.push(tr('в Reels — не раньше {d}', { d: fmtPlan(localIso(new Date(d - 29 * 86400000))).split(' ')[0] }));
+  return notes.join('; ');
+}
+
+// Окно плана: каждый клип — строка. Галочка слева — участвует ли в «Распределить»,
+// TT/YT/IG — куда грузить, время можно поставить руками.
+const planPick = new Set();
+function planRows() {
+  const onlyExp = $('#plan-only-exp').checked;
+  return state.project.clips
+    .filter((c) => !onlyExp || c.exportedPath || c.plan)
+    .sort((a, b) => (a.plan || '9').localeCompare(b.plan || '9') || (b.score || 0) - (a.score || 0) || a.start - b.start);
+}
+function renderPlanTable() {
+  const rows = planRows();
+  const head = `<tr><th><input type="checkbox" id="pl-all" title="${esc(tr('Выбрать все'))}"></th><th>${esc(tr('Хук'))}</th><th>${esc(tr('Оценка'))}</th>${PLATFORMS.map(
+    (k) => `<th class="pl-pf"><label title="${esc(tr('Включить/выключить у выбранных'))}"><input type="checkbox" data-pf-all="${k}"> ${PF_SHORT[k]}</label></th>`
+  ).join('')}<th>${esc(tr('Когда'))}</th><th>${esc(tr('Заметки'))}</th></tr>`;
+  $('#plan-table').innerHTML = rows.length
+    ? head +
+      rows
+        .map((c) => {
+          const t = targetsOf(c);
+          const posted = PLATFORMS.filter((k) => c.posted && c.posted[k]).map((k) => PF_SHORT[k]);
+          const note = [c.plan ? planWarn(c.plan, c) : '', c.exportedPath ? '' : tr('не экспортирован'), posted.length ? tr('выложено: {p}', { p: posted.join(' ') }) : '']
+            .filter(Boolean)
+            .join('; ');
+          return `<tr data-id="${c.id}" class="${planPick.has(c.id) ? 'pick' : ''}"><td><input type="checkbox" class="pl-sel" ${planPick.has(c.id) ? 'checked' : ''}></td>
+          <td class="pl-hook">${esc(c.title || tr('Без названия'))}</td><td>${c.score ? (c.score / 10).toFixed(1) : ''}</td>
+          ${PLATFORMS.map((k) => `<td class="pl-pf"><input type="checkbox" data-pf="${k}" ${t[k] ? 'checked' : ''}${c.posted && c.posted[k] ? ' disabled' : ''}></td>`).join('')}
+          <td><span class="row gap"><input type="datetime-local" class="pl-when" value="${c.plan || ''}"><button class="ghost tiny pl-now" title="${esc(tr('Убрать время — публикация сразу'))}">×</button></span></td>
+          <td class="${note && c.plan && planWarn(c.plan, c) ? 'warn' : 'muted'} small">${esc(note)}</td></tr>`;
+        })
+        .join('')
+    : `<tr><td class="muted">${esc(tr('Нет клипов — сначала экспортируйте их или снимите «только экспортированные».'))}</td></tr>`;
+  const allBox = $('#pl-all');
+  if (allBox) {
+    allBox.checked = rows.length > 0 && rows.every((c) => planPick.has(c.id));
+    allBox.onchange = () => {
+      for (const c of rows) allBox.checked ? planPick.add(c.id) : planPick.delete(c.id);
+      renderPlanTable();
+    };
+  }
+  for (const b of $$('#plan-table [data-pf-all]')) {
+    const k = b.dataset.pfAll;
+    const sel = rows.filter((c) => planPick.has(c.id));
+    b.checked = sel.length > 0 && sel.every((c) => targetsOf(c)[k]);
+    b.onchange = () => {
+      if (!sel.length) {
+        b.checked = !b.checked;
+        return toast(tr('Сначала отметьте клипы галочкой слева'), 'err');
+      }
+      for (const c of sel) c.targets = { ...targetsOf(c), [k]: b.checked };
+      planChanged();
+    };
+  }
+  for (const r of $$('#plan-table tr[data-id]')) {
+    const c = state.project.clips.find((x) => x.id === r.dataset.id);
+    $('.pl-sel', r).onchange = (e) => {
+      e.target.checked ? planPick.add(c.id) : planPick.delete(c.id);
+      renderPlanTable();
+    };
+    for (const b of $$('[data-pf]', r)) {
+      b.onchange = () => {
+        c.targets = { ...targetsOf(c), [b.dataset.pf]: b.checked };
+        planChanged();
+      };
+    }
+    $('.pl-when', r).onchange = (e) => {
+      c.plan = e.target.value || null;
+      planChanged();
+    };
+    $('.pl-now', r).onclick = () => {
+      c.plan = null;
+      planChanged();
+    };
+    $('.pl-hook', r).onclick = () => {
+      $('#modal-plan').classList.add('hidden');
+      selectClip(c.id);
+    };
+  }
+  const n = planPick.size;
+  $('#plan-make').textContent = n ? tr('Распределить выбранные ({n})', { n }) : tr('Распределить выбранные');
+  $('#plan-clear').textContent = n ? tr('Убрать время у выбранных ({n})', { n }) : tr('Убрать время у выбранных');
+}
+function planChanged() {
+  scheduleSave();
+  renderClipList();
+  if (curClip()) fillPublish(curClip());
+  renderPlanTable();
+}
+function openPlan() {
+  if (!state.project) return;
+  const t = new Date(Date.now() + 86400000);
+  $('#plan-start').value = `${t.getFullYear()}-${pad2(t.getMonth() + 1)}-${pad2(t.getDate())}`;
+  $('#plan-times').value = (state.settings && state.settings.planTimes) || '12:00, 16:00, 20:00';
+  // по умолчанию отмечены готовые и ещё не выложенные клипы без времени; снять/поставить можно руками
+  planPick.clear();
+  for (const c of state.project.clips) if (c.exportedPath && !c.plan && !isPosted(c)) planPick.add(c.id);
+  renderPlanTable();
+  $('#modal-plan').classList.remove('hidden');
+}
+function makePlan() {
+  const times = parseTimes($('#plan-times').value);
+  if (!times.length) return toast(tr('Укажите время, например 12:00, 16:00, 20:00'), 'err');
+  if (times.length > 5) toast(tr('Больше 5 клипов в день на аккаунт — риск, что площадка урежет охваты.'), 'err');
+  const clips = state.project.clips.filter((c) => planPick.has(c.id)).sort((a, b) => (b.score || 0) - (a.score || 0) || a.start - b.start);
+  if (!clips.length) return toast(tr('Отметьте галочкой клипы, которые нужно распределить.'), 'err');
+  // время, уже занятое другими клипами плана, не трогаем
+  const busy = new Set(state.project.clips.filter((c) => c.plan && !planPick.has(c.id)).map((c) => c.plan));
+  const [y, m, d] = $('#plan-start').value.split('-').map(Number);
+  let day = new Date(y, (m || 1) - 1, d || 1);
+  let slot = 0;
+  const now = Date.now() + 20 * 60000; // если первый день сегодня — пропускаем уже прошедшее время
+  const slotDate = () => {
+    const [hh, mm] = times[slot].split(':').map(Number);
+    return new Date(day.getFullYear(), day.getMonth(), day.getDate(), hh, mm);
+  };
+  const next = () => {
+    slot++;
+    if (slot >= times.length) {
+      slot = 0;
+      day = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
+    }
+  };
+  for (const c of clips) {
+    while (slotDate() < now || busy.has(localIso(slotDate()))) next();
+    c.plan = localIso(slotDate());
+    next();
+  }
+  state.settings = { ...(state.settings || {}), planTimes: times.join(', ') };
+  api.setSettings({ planTimes: times.join(', ') }).catch(() => {});
+  planChanged();
+  toast(tr('Запланировано клипов: {n}', { n: clips.length }), 'ok');
+}
+$('#btn-plan').onclick = openPlan;
+$('#plan-make').onclick = makePlan;
+$('#plan-close').onclick = () => $('#modal-plan').classList.add('hidden');
+$('#plan-only-exp').onchange = renderPlanTable;
+$('#plan-clear').onclick = () => {
+  if (!planPick.size) return toast(tr('Отметьте галочкой клипы слева.'), 'err');
+  for (const c of state.project.clips) if (planPick.has(c.id)) c.plan = null;
+  planChanged();
+};
+$('#f-plan').onchange = (e) => {
+  updateClip({ plan: e.target.value || null }, { list: true });
+  fillPublish(curClip());
+};
+$('#f-plan-clear').onclick = () => {
+  updateClip({ plan: null }, { list: true });
+  fillPublish(curClip());
+};
+
 function fillPublish(c) {
   const box = $('#publish');
   box.classList.toggle('hidden', !c.exportedPath);
+  const t = targetsOf(c);
+  $('#f-plan').value = c.plan || '';
+  $('#f-plan-note').textContent = c.plan ? planWarn(c.plan, c) || tr('На площадке нажмите «Запланировать» — время будет на панели окна загрузки.') : tr('Без времени — публикация сразу.');
   for (const row of $$('.pub-row', box)) {
-    $('[data-posted]', row).checked = Boolean(c.posted && c.posted[row.dataset.p]);
+    const pf = row.dataset.p;
+    $('[data-posted]', row).checked = Boolean(c.posted && c.posted[pf]);
+    $('[data-target]', row).checked = t[pf];
+    row.classList.toggle('off', !t[pf]);
+    $('[data-upload]', row).textContent = c.plan ? tr('Загрузить и запланировать') : tr('Загрузить');
   }
+}
+function publishReady() {
+  const c = curClip();
+  if (!c || !c.exportedPath) {
+    toast(tr('Сначала экспортируйте клип'), 'err');
+    return null;
+  }
+  if (!style().handle) toast(tr('Ник стримера не указан (Стиль → Подпись) — в подписи его не будет.'), 'err');
+  return c;
 }
 for (const row of $$('#publish .pub-row')) {
   const pf = row.dataset.p;
@@ -1914,18 +2153,45 @@ for (const row of $$('#publish .pub-row')) {
       toast(tr('Скопировано'), 'ok');
     };
   }
-  $('[data-open]', row).onclick = () => {
-    const c = curClip();
-    if (!c.exportedPath) return toast(tr('Сначала экспортируйте клип'), 'err');
-    api.openExternal(UPLOAD_URLS[pf]);
-    api.showInFolder(c.exportedPath);
-    toast(tr('Открыта страница загрузки, файл показан в Finder — перетащите его в браузер.'), 'ok');
+  $('[data-upload]', row).onclick = async () => {
+    const c = publishReady();
+    if (!c) return;
+    if (!targetsOf(c)[pf]) updateClip({ targets: { ...targetsOf(c), [pf]: true } }, { list: true });
+    try {
+      await api.publishOpen(pf, c.exportedPath, { texts: publishTexts(c, pf), fill: publishFill(c, pf), plan: c.plan || null, clipId: c.id });
+      toast(tr('Окно загрузки открыто. Если нужно — войдите в аккаунт, видео прикрепится само.'), 'ok');
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  };
+  $('[data-open]', row).onclick = async () => {
+    const c = publishReady();
+    if (!c) return;
+    await api.publishBrowser(pf, c.exportedPath, publishTexts(c, pf)[0].text, Boolean(c.plan));
+    toast(tr('Открыта страница загрузки, файл показан в Finder — перетащите его в браузер. Подпись в буфере.'), 'ok');
   };
   $('[data-posted]', row).onchange = (e) => {
     const c = curClip();
     updateClip({ posted: { ...(c.posted || {}), [pf]: e.target.checked } }, { list: true });
   };
+  $('[data-target]', row).onchange = (e) => {
+    const c = curClip();
+    updateClip({ targets: { ...targetsOf(c), [pf]: e.target.checked } }, { list: true });
+    fillPublish(c);
+  };
 }
+api.onPublish(({ platform, type, clipId }) => {
+  const name = { tt: 'TikTok', yt: 'YouTube Shorts', ig: 'Instagram Reels' }[platform];
+  const c = state.project && state.project.clips.find((x) => x.id === clipId);
+  if (type === 'attached') toast(tr('{p}: видео прикреплено.', { p: name }), 'ok');
+  if (type === 'posted' && c) {
+    c.posted = { ...(c.posted || {}), [platform]: true };
+    scheduleSave();
+    renderClipList();
+    if (curClip() === c) fillPublish(c);
+    toast(tr('{p}: отмечено как выложенное.', { p: name }), 'ok');
+  }
+});
 
 // Запуск: язык интерфейса → перевод разметки → главный экран (или проект, открытый до смены языка).
 (async () => {

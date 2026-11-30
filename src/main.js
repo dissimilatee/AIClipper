@@ -8,6 +8,7 @@ const projects = require('./lib/projects');
 const ai = require('./lib/ai');
 const exporter = require('./lib/exporter');
 const faces = require('./lib/faces');
+const publish = require('./lib/publish');
 const { bins, cancel, run, findBin } = require('./lib/tools');
 
 let win;
@@ -53,6 +54,7 @@ function withWords(project) {
     words: projects.loadWords(project) || [],
     peaks: projects.loadPeaks(project),
     faces: faces.load(project).samples,
+    camBoxes: faces.load(project).boxes || [],
     silences: projects.loadSilences(project),
   };
 }
@@ -147,7 +149,7 @@ handle('ai:clipAction', async (dir, clip, action) => {
 handle('faces:ensure', async (dir, start, end) => {
   const p = projects.load(dir);
   const data = await faces.ensure(p, [[start - 1, end + 1]], () => {}, 'faces:' + dir);
-  return data.samples;
+  return { samples: data.samples, boxes: data.boxes || [] };
 });
 
 handle('settings:get', () => settings.load());
@@ -324,6 +326,18 @@ handle('export:report', (dir, style, md) => {
   const f = path.join(d, tr('отчёт') + '.md');
   fs.writeFileSync(f, md);
   return f;
+});
+
+// Публикация: страница загрузки площадки в окне приложения, файл прикрепляется сам.
+handle('publish:open', (platform, file, opts) => {
+  if (!file || !fs.existsSync(file)) throw new Error(tr('Файл клипа не найден — экспортируйте его заново'));
+  const clipId = opts && opts.clipId;
+  return publish.open(platform, file, opts, (type) => win && !win.isDestroyed() && win.webContents.send('publish-event', { platform, type, clipId }));
+});
+handle('publish:browser', (platform, file, text, planned) => {
+  if (text) require('electron').clipboard.writeText(text);
+  publish.openInBrowser(platform, planned);
+  if (file && fs.existsSync(file)) shell.showItemInFolder(file);
 });
 
 handle('shell:show', (p) => shell.showItemInFolder(p));

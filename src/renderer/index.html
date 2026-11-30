@@ -69,6 +69,7 @@
       <div class="spacer"></div>
       <button id="btn-add-clip" class="ghost small" title="Новый клип с текущей позиции">＋ Клип вручную</button>
       <button id="btn-ai" class="ghost small">✦ Найти клипы ИИ</button>
+      <button id="btn-plan" class="ghost small">📅 План публикаций</button>
       <button id="btn-open-folder" class="ghost small">Папка экспорта</button>
       <button id="btn-export-all" class="primary small">Экспорт выбранных</button>
     </header>
@@ -188,15 +189,18 @@
             <div id="f-exported" class="small"></div>
             <div id="publish" class="publish hidden">
               <h4>Публикация</h4>
-              <div class="pub-row" data-p="yt"><b>YouTube Shorts</b>
-                <button class="ghost tiny" data-copy="title">Скопировать заголовок</button><button class="ghost tiny" data-copy="desc">Скопировать описание</button>
-                <button class="ghost tiny" data-open>Открыть загрузку</button><label class="chk small"><input type="checkbox" data-posted /> выложено</label></div>
+              <p class="small muted">«Загрузить» откроет страницу площадки в окне программы (войти нужно один раз), прикрепит видео и положит подпись в буфер — вставьте её (⌘V) и нажмите «Опубликовать». Не больше 3–5 клипов в день на аккаунт.</p>
+              <label class="field small pub-plan">Когда выложить <span class="row gap"><input id="f-plan" type="datetime-local" /><button id="f-plan-clear" class="ghost tiny">сразу</button></span>
+                <span id="f-plan-note" class="muted small"></span></label>
               <div class="pub-row" data-p="tt"><b>TikTok</b>
-                <button class="ghost tiny" data-copy="text">Скопировать текст</button>
-                <button class="ghost tiny" data-open>Открыть загрузку</button><label class="chk small"><input type="checkbox" data-posted /> выложено</label></div>
+                <button class="primary tiny" data-upload>Загрузить</button><button class="ghost tiny" data-copy="text">Скопировать текст</button>
+                <button class="ghost tiny" data-open>в браузере</button><label class="chk small"><input type="checkbox" data-target /> грузить сюда</label><label class="chk small"><input type="checkbox" data-posted /> выложено</label></div>
+              <div class="pub-row" data-p="yt"><b>YouTube Shorts</b>
+                <button class="primary tiny" data-upload>Загрузить</button><button class="ghost tiny" data-copy="title">Скопировать заголовок</button><button class="ghost tiny" data-copy="desc">Скопировать описание</button>
+                <button class="ghost tiny" data-open>в браузере</button><label class="chk small"><input type="checkbox" data-target /> грузить сюда</label><label class="chk small"><input type="checkbox" data-posted /> выложено</label></div>
               <div class="pub-row" data-p="ig"><b>Instagram Reels</b>
-                <button class="ghost tiny" data-copy="text">Скопировать текст</button>
-                <button class="ghost tiny" data-open>Открыть загрузку</button><label class="chk small"><input type="checkbox" data-posted /> выложено</label></div>
+                <button class="primary tiny" data-upload>Загрузить</button><button class="ghost tiny" data-copy="text">Скопировать текст</button>
+                <button class="ghost tiny" data-open>в браузере</button><label class="chk small"><input type="checkbox" data-target /> грузить сюда</label><label class="chk small"><input type="checkbox" data-posted /> выложено</label></div>
             </div>
           </div>
         </div>
@@ -375,6 +379,15 @@
   <div id="modal-report" class="modal hidden"><div class="modal-card wide"><h2>Отчёт</h2><p id="report-sum" class="small muted"></p>
     <div class="report-wrap"><table class="report" id="report-table"></table></div>
     <div class="row gap end"><button id="report-folder" class="ghost">Открыть папку с клипами</button><button id="report-close" class="primary">Закрыть</button></div></div></div>
+  <div id="modal-plan" class="modal hidden"><div class="modal-card wide"><h2>План публикаций</h2>
+    <p class="small muted">Отметьте галочкой клипы, которые хотите выложить, и в колонках TT / YT / IG — куда грузить каждый. «Распределить выбранные» расставит время по дням (лучшие первыми); время любого клипа можно поменять руками. Потом у клипа «Загрузить» → на площадке «Запланировать». TikTok планирует максимум на 30 дней вперёд, Reels — на 29, YouTube — без ограничений.</p>
+    <div class="row gap wrap plan-opts">
+      <label class="field small">Первый день <input id="plan-start" type="date" /></label>
+      <label class="field small">Время за день (3–5 раз) <input id="plan-times" type="text" placeholder="12:00, 16:00, 20:00" /></label>
+      <label class="chk small"><input id="plan-only-exp" type="checkbox" checked /> только экспортированные</label>
+    </div>
+    <div class="report-wrap"><table class="report" id="plan-table"></table></div>
+    <div class="row gap end"><button id="plan-clear" class="ghost">Убрать время у выбранных</button><button id="plan-make" class="ghost">Распределить выбранные</button><button id="plan-close" class="primary">Готово</button></div></div></div>
   <div id="help-tip" class="help-tip hidden"></div>
   <div id="toasts"></div>
   <video id="video" preload="auto" playsinline></video>

@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'" />
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body { font: 13px -apple-system, BlinkMacSystemFont, sans-serif; background: #16161c; color: #eee; display: flex; flex-direction: column; justify-content: center; gap: 5px; padding: 0 12px; overflow: hidden; white-space: nowrap; -webkit-user-select: none; }
+  .r { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  b { font-weight: 650; }
+  .st { color: #aaa; }
+  .st.ok { color: #5ee08a; }
+  .sep { width: 1px; height: 20px; background: #333; }
+  button { font: inherit; color: #eee; background: #2a2a34; border: 1px solid #3a3a46; border-radius: 6px; padding: 3px 9px; cursor: pointer; }
+  button:hover { background: #353541; }
+  button.main { background: #6c5ce7; border-color: #6c5ce7; }
+  .plan { color: #ffe14d; }
+  .warn { color: #ff8c6b; }
+  .hint { color: #9a9aa8; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; font-size: 12px; }
+  .right { margin-left: auto; display: flex; gap: 8px; }
+</style>
+</head>
+<body>
+  <div class="r">
+    <b id="name"></b><span id="st" class="st"></span>
+    <span class="sep"></span>
+    <span id="texts"></span>
+    <span id="plan-box" class="sep" hidden></span>
+    <span id="plan" class="plan" hidden></span>
+    <span class="right"><button id="reattach"></button><button id="posted" class="main"></button></span>
+  </div>
+  <div class="r"><span id="warn" class="warn" hidden></span><span id="hint" class="hint"></span></div>
+  <script src="bar.js"></script>
+</body>
+</html>
