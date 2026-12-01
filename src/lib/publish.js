@@ -160,6 +160,133 @@ function snapPlan(iso) {
 }
 
 // Ставит в форме TikTok «Запланировать» и время из плана. Можно вызывать повторно — время перепишется.
+// Настоящий клик мышью по элементу страницы (через отладчик): новая форма TikTok не реагирует
+// на программные события click, только на «живую» мышь. findJs — выражение, возвращающее элемент.
+async function realClick(wc, findJs) {
+  const r = await wc.executeJavaScript(`(() => {
+    const el = ${findJs};
+    if (!el) return null;
+    el.scrollIntoView({ block: 'center', inline: 'center' });
+    const b = el.getBoundingClientRect();
+    return b.width > 0 && b.height > 0 ? [b.left + b.width / 2, b.top + b.height / 2] : null;
+  })()`);
+  if (!r) return false;
+  const dbg = wc.debugger;
+  if (!dbg.isAttached()) dbg.attach('1.3');
+  await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+  await sleep(80);
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+    await dbg.sendCommand('Input.dispatchMouseEvent', { type, x: r[0], y: r[1], button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 });
+  }
+  return true;
+}
+const waitFor = async (wc, expr, ms = 3000) => {
+  for (let t = 0; t < ms; t += 100) {
+    if (await wc.executeJavaScript(`Boolean(${expr})`)) return true;
+    await sleep(100);
+  }
+  return false;
+};
+
+// Новая форма TikTok Studio (с декабря 2026 у части аккаунтов): два поля только для чтения —
+// время «HH:MM» и дата «YYYY-MM-DD»; время выбирается в двух списках (часы, минуты по 5),
+// дата — в календаре со стрелками месяцев. Всё — настоящими кликами, потом сверка значений в полях.
+const NEW_INPUTS = `document.querySelectorAll('.scheduled-picker input.TUXTextInputCore-input')`;
+async function scheduleTikTokNew(wc, d) {
+  const pad = (n) => String(n).padStart(2, '0');
+  const wantDate = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const wantTime = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const values = () => wc.executeJavaScript(`[...${NEW_INPUTS}].map((i) => i.value)`);
+  // «Пізніше / Запланировать» — радиокнопка
+  const sched = `document.querySelector('input[name="postSchedule"][value="schedule"]')`;
+  if (!(await wc.executeJavaScript(`${sched} && ${sched}.checked`))) {
+    await realClick(wc, `${sched} && (${sched}.closest('label') || ${sched})`);
+    await waitFor(wc, `${NEW_INPUTS}.length >= 2`);
+  }
+  const close = async () => {
+    await wc.executeJavaScript(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })); 1`);
+    await sleep(150);
+    // клик по заголовку блока закрывает раскрытые списки
+    await realClick(wc, `document.querySelector('[data-e2e=schedule_container] .scheduled-title-container')`);
+    await sleep(200);
+  };
+  let error = '';
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let [time, date] = await values();
+    // ---- дата ----
+    if (date !== wantDate) {
+      await realClick(wc, `${NEW_INPUTS}[1]`);
+      if (!(await waitFor(wc, `(() => { const c = document.querySelector('.calendar-wrapper'); return c && c.getBoundingClientRect().height > 150; })()`))) {
+        error = 'no-calendar';
+        continue;
+      }
+      await sleep(150);
+      // календарь открывается на месяце выбранной даты — листаем на разницу месяцев
+      const [cy, cm] = (date || wantDate).split('-').map(Number);
+      let diff = d.getFullYear() * 12 + d.getMonth() - (cy * 12 + cm - 1);
+      while (diff !== 0) {
+        const arrows = `document.querySelectorAll('.calendar-wrapper .month-header-wrapper .arrow')`;
+        if (!(await realClick(wc, `${arrows}[${diff > 0 ? 1 : 0}]`))) break;
+        diff += diff > 0 ? -1 : 1;
+        await sleep(200);
+      }
+      // дни показанного месяца — от первой «1» до следующей «1»
+      const dayJs = `(() => {
+        const days = [...document.querySelectorAll('.calendar-wrapper span.day')];
+        const a = days.findIndex((x) => x.textContent.trim() === '1');
+        let b = days.findIndex((x, i) => i > a && x.textContent.trim() === '1');
+        if (b < 0) b = days.length;
+        return days.slice(a, b).find((x) => x.textContent.trim() === '${d.getDate()}');
+      })()`;
+      const ok = await wc.executeJavaScript(`(() => { const x = ${dayJs}; return x ? (/\\bvalid\\b/.test(x.className) ? 'valid' : 'disabled') : 'none'; })()`);
+      if (ok !== 'valid') {
+        error = ok === 'disabled' ? 'day-disabled' : 'no-day';
+        await close();
+        break;
+      }
+      await realClick(wc, dayJs);
+      await sleep(400);
+      await close();
+      [time, date] = await values();
+    }
+    // ---- время ----
+    if (time !== wantTime) {
+      await realClick(wc, `${NEW_INPUTS}[0]`);
+      // список раскрывается с анимацией (высота растёт от 0) — кликать можно, только когда он открыт целиком
+      if (!(await waitFor(wc, `(() => { const c = document.querySelector('.scheduled-picker .tiktok-timepicker-time-picker-container'); return c && !/invisible/.test(c.className) && c.getBoundingClientRect().height > 150; })()`))) {
+        error = 'no-time-list';
+        continue;
+      }
+      await sleep(150);
+      const item = (col, txt) => `[...(document.querySelectorAll('.scheduled-picker .tiktok-timepicker-option-list')[${col}] || { children: [] }).children].find((x) => x.textContent.trim() === '${txt}')`;
+      const dis = (col, txt) => wc.executeJavaScript(`(() => { const x = ${item(col, txt)}; return !x ? 'none' : /disabled/i.test(x.className + ' ' + (x.firstElementChild ? x.firstElementChild.className : '')) ? 'disabled' : 'ok'; })()`);
+      const h = await dis(0, pad(d.getHours()));
+      if (h !== 'ok') {
+        error = h === 'disabled' ? 'hour-disabled' : 'no-hour';
+        await close();
+        break;
+      }
+      await realClick(wc, item(0, pad(d.getHours())));
+      await sleep(300);
+      const m = await dis(1, pad(d.getMinutes()));
+      if (m !== 'ok') {
+        error = m === 'disabled' ? 'minute-disabled' : 'no-minute';
+        await close();
+        break;
+      }
+      await realClick(wc, item(1, pad(d.getMinutes())));
+      await sleep(300);
+      await close();
+    }
+    [time, date] = await values();
+    if (time === wantTime && date === wantDate) return { ok: true, date, time };
+    error = error || 'verify';
+    await sleep(300);
+  }
+  const [time, date] = await values();
+  return { ok: false, date, time, error };
+}
+
 async function scheduleTikTok(wc, planIso) {
   const d = snapPlan(planIso);
   if (!d) return { ok: false, note: '' };
@@ -169,8 +296,16 @@ async function scheduleTikTok(wc, planIso) {
     return { ok: false, note: tr('время {t} уже прошло или до него меньше {n} мин — TikTok его не примет, поставьте новое', { t: want, n: PAGES.tt.minMin }) };
   }
   if (wc.isDestroyed()) return { ok: false, note: '' };
-  await wc.executeJavaScript(TIKTOK_FILL + '; true');
-  const r = await wc.executeJavaScript(`window.__aiclipperSchedule(${d.getFullYear()}, ${d.getMonth() + 1}, ${d.getDate()}, ${d.getHours()}, ${d.getMinutes()})`);
+  let r;
+  // новая форма (поля «HH:MM» и «YYYY-MM-DD») или старая (календарь «Select date»)
+  const isNew = await wc.executeJavaScript(`Boolean(document.querySelector('.scheduled-picker') || !document.querySelector('[aria-label="Select date"]'))`);
+  if (isNew && (await wc.executeJavaScript(`Boolean(document.querySelector('[data-e2e=schedule_container]'))`))) {
+    r = await scheduleTikTokNew(wc, d).catch((e) => ({ ok: false, error: e.message }));
+  }
+  if (!r || (r.error && !(await wc.executeJavaScript(`Boolean(document.querySelector('.scheduled-picker'))`)))) {
+    await wc.executeJavaScript(TIKTOK_FILL + '; true');
+    r = await wc.executeJavaScript(`window.__aiclipperSchedule(${d.getFullYear()}, ${d.getMonth() + 1}, ${d.getDate()}, ${d.getHours()}, ${d.getMinutes()})`);
+  }
   if (r && r.ok) return { ok: true, note: tr('время поставлено: {d} {t} ✓', { d: r.date, t: r.time }) };
   if (r && r.error === 'day-disabled') return { ok: false, note: tr('TikTok не даёт выбрать эту дату — поставьте время сами') };
   if (r && (r.error === 'hour-disabled' || r.error === 'minute-disabled')) return { ok: false, note: tr('TikTok не даёт выбрать {t} в этот день — поставьте время сами', { t: want }) };
