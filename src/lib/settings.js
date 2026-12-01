@@ -24,6 +24,7 @@ const DEFAULTS = {
   profiles: [], // [{ id: 'p1'|'p2'|'p3', name }] — свои названия профилей
   activeProfile: 'p1',
   profilesCustom: false, // true — список профилей правили (добавляли/удаляли)
+  planRandom: null, // случайное время: { from: '09:00', to: '23:00', gap: 2, max: 5 }
   cutMode: 'moments', // как резать новые видео: moments — лучшие моменты, whole — всё видео целиком
   activeCampaign: null, // кампания для новых видео (id из campaigns/)
   fillerPath: '', // «Игра снизу»: видео с геймплеем, которое подкладывается под подкаст
