@@ -391,10 +391,54 @@ const style = () => state.project.style;
 
 // ---------- главный экран ----------
 
+// Какой ИИ работает: провайдер и модель одним списком — на главном экране и в окне «Найти клипы ИИ».
+// Значение «провайдер|модель»; выбор сразу сохраняется в настройках.
+const CLAUDE_MODELS = [['claude-opus-5-5', 'Claude Opus 5.5'], ['claude-sonnet-5-5', 'Claude Sonnet 5.5'], ['claude-haiku-5-5', 'Claude Haiku 5.5']];
+function aiChoiceValue(s) {
+  if (s.aiProvider === 'gemini') return 'gemini|' + (s.geminiModel || '');
+  return `${s.aiProvider === 'api' ? 'api' : 'subscription'}|${s.claudeModel || 'claude-opus-5-5'}`;
+}
+function fillAiPicker(sel) {
+  const s = state.settings || {};
+  const g = state.gemini || {};
+  const gm = (g.models || []).map((l) => {
+    const [id, ...rest] = l.split(/\t+|\s{2,}/);
+    return [id, rest.join(' ').trim() || id];
+  });
+  const opt = (v, label) => `<option value="${esc(v)}">${esc(label)}</option>`;
+  const cur = aiChoiceValue(s);
+  const geminiOpts = [opt('gemini|', 'Gemini — ' + tr('по умолчанию')), ...gm.map(([id, name]) => opt('gemini|' + id, name))];
+  if (cur.startsWith('gemini|') && cur !== 'gemini|' && !gm.some(([id]) => 'gemini|' + id === cur)) geminiOpts.push(opt(cur, cur.slice(7)));
+  const gNote = !g.installed ? tr('не установлен') : !g.loggedIn ? tr('не подключён') : '';
+  let html = `<optgroup label="${esc(tr('Claude — подписка'))}">${CLAUDE_MODELS.map(([id, n]) => opt('subscription|' + id, n)).join('')}</optgroup>`;
+  html += `<optgroup label="${esc('Gemini — ' + tr('Google-аккаунт') + (gNote ? ` (${gNote})` : ''))}">${geminiOpts.join('')}</optgroup>`;
+  if (s.hasApiKey || s.aiProvider === 'api') html += `<optgroup label="${esc(tr('Claude — API-ключ (платно)'))}">${CLAUDE_MODELS.map(([id, n]) => opt('api|' + id, n)).join('')}</optgroup>`;
+  sel.innerHTML = html;
+  sel.value = cur;
+  sel.onchange = async () => {
+    const [p, m] = sel.value.split('|');
+    const patch = p === 'gemini' ? { aiProvider: p, geminiModel: m } : { aiProvider: p, claudeModel: m };
+    state.settings = { ...state.settings, ...patch };
+    syncAiPickers();
+    try {
+      await api.setSettings(patch);
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+    if (p === 'gemini' && !(state.gemini && state.gemini.loggedIn)) {
+      state.gemini = await api.geminiStatus().catch(() => state.gemini);
+      if (!(state.gemini && state.gemini.loggedIn)) toast(tr('Gemini не подключён — откройте Настройки → «Подключить Gemini».'), 'err');
+    }
+    renderDeps();
+  };
+}
+function syncAiPickers() {
+  for (const id of ['#home-ai', '#ai-which']) if ($(id) && state.settings) fillAiPicker($(id));
+}
+
 async function refreshHome() {
-  [state.settings, state.deps, state.claude] = await Promise.all([api.getSettings(), api.checkDeps(), api.claudeStatus()]);
-  const sv = state.settings;
-  state.gemini = sv.aiProvider === 'gemini' || (sv.aiProvider !== 'api' && sv.aiFallbackGemini) ? await api.geminiStatus() : null;
+  [state.settings, state.deps, state.claude, state.gemini] = await Promise.all([api.getSettings(), api.checkDeps(), api.claudeStatus(), api.geminiStatus().catch(() => null)]);
+  syncAiPickers();
   await loadProfiles();
   loadCampaigns().catch(() => {});
   renderDeps();
@@ -2289,6 +2333,7 @@ $('#btn-ai').onclick = () => {
   $('#ai-run').disabled = false;
   $('#ai-append').checked = state.project.clips.length > 0;
   setAiMode(state.project.cutMode || (state.settings && state.settings.cutMode) || 'moments');
+  syncAiPickers();
   $('#modal-ai').classList.remove('hidden');
 };
 let aiMode = 'moments';
@@ -2600,6 +2645,7 @@ $('#set-save').onclick = async () => {
       return;
     }
     toast(tr('Настройки сохранены'), 'ok');
+    syncAiPickers();
     if ($('#screen-home').classList.contains('active')) refreshHome();
   } catch (e) {
     toast(e.message, 'err');

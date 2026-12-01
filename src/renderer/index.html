@@ -27,6 +27,7 @@
           <button id="btn-url" class="primary">Загрузить</button>
         </div>
         <div class="home-opts">
+          <label class="home-camp small muted" title="Какой ИИ ищет клипы, исправляет субтитры и придумывает заголовки">ИИ <select id="home-ai"></select></label>
           <label class="home-camp small muted">Как резать <select id="home-mode"><option value="moments">Лучшие моменты</option><option value="whole">Всё видео целиком</option></select></label>
           <label class="home-camp small muted">Кампания для новых видео <select id="home-camp"></select></label>
         </div>
@@ -411,6 +412,7 @@
       <h2>Найти клипы с помощью ИИ</h2>
       <div id="ai-mode" class="seg ai-mode"><button data-v="moments" class="on">Лучшие моменты</button><button data-v="whole">Всё видео целиком</button></div>
       <p id="ai-mode-note" class="small muted"></p>
+      <label class="field">Какой ИИ <select id="ai-which"></select></label>
       <div class="grid3">
         <label class="field" id="ai-count-box">Клипов <input id="ai-count" type="number" min="1" max="100" /></label>
         <label class="field">Мин. длина, с <input id="ai-min" type="number" min="5" max="180" /></label>

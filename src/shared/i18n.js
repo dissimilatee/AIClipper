@@ -960,6 +960,16 @@
     "Подключите Gemini: Настройки → «Подключить Gemini».": ["Підключіть Gemini: Налаштування → «Підключити Gemini».", "Connect Gemini: Settings → “Connect Gemini”."],
     "Закончился лимит Gemini — подождите или переключитесь на Claude в Настройках.": ["Скінчився ліміт Gemini — зачекайте або перемкніться на Claude в Налаштуваннях.", "Gemini limit reached — wait or switch to Claude in Settings."],
     "Установите приложение Gemini для Mac.": ["Встановіть застосунок Gemini для Mac.", "Install the Gemini app for Mac."],
+    // 1.9.9: выбор ИИ
+    "ИИ": ["ШІ", "AI"],
+    "Какой ИИ": ["Який ШІ", "Which AI"],
+    "Какой ИИ ищет клипы, исправляет субтитры и придумывает заголовки": ["Який ШІ шукає кліпи, виправляє субтитри й вигадує заголовки", "Which AI finds clips, fixes subtitles and writes titles"],
+    "не установлен": ["не встановлено", "not installed"],
+    "не подключён": ["не підключено", "not connected"],
+    "Claude — подписка": ["Claude — підписка", "Claude — subscription"],
+    "Google-аккаунт": ["Google-акаунт", "Google account"],
+    "Claude — API-ключ (платно)": ["Claude — API-ключ (платно)", "Claude — API key (paid)"],
+    "Gemini не подключён — откройте Настройки → «Подключить Gemini».": ["Gemini не підключено — відкрийте Налаштування → «Підключити Gemini».", "Gemini is not connected — open Settings → “Connect Gemini”."],
   };
 
   let lang = 'ru';
