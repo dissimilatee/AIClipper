@@ -193,7 +193,7 @@ START: at the peak or at most 1 second before it. No lead-ins ("so", "let me sho
 
 END: on the punchline, the reaction or an abrupt cut. Never in the middle of a word. No more than 2 seconds after the climax.
 
-RATING: rate every candidate 1–10 on four criteria — emotion in the first 2 seconds; understandable without context; makes you watch to the end; makes you send it to a friend. Consider 25–30 candidates across the whole video, then return only the best ones with an average of 7 or higher. Clips must not overlap in time.
+RATING: rate every candidate 1–10 on four criteria — emotion in the first 2 seconds; understandable without context; makes you watch to the end; makes you send it to a friend. Consider more candidates than needed across the whole video and return exactly as many clips as the editor asks for — the best ones first; if strong moments run out, take the next best and rate them honestly. Clips must not overlap in time.
 
 DO NOT TAKE: boring gameplay without a reaction; game story cutscenes without the streamer reacting; moments with personal data, addresses, phone numbers; insults about nationality, gender and the like; moments where a radio or a song plays loudly in the game (copyrighted music gets the clip blocked).
 
