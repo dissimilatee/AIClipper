@@ -531,6 +531,7 @@ handle('profiles:remove', async (id) => {
   return profilesInfo();
 });
 handle('profiles:login', (id, pf) => profiles.login(id, pf, () => send('profiles-changed', { id, pf })));
+handle('profiles:studio', (id, pf) => profiles.login(id, pf, () => {}, true));
 handle('profiles:logout', async (id, pf) => {
   await profiles.logout(id, pf);
   return profilesInfo();

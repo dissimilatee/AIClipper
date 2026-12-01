@@ -721,6 +721,7 @@ function openEditor(p) {
   procDir = null;
   p.style = { ...R.DEFAULT_STYLE, ...(p.style || {}) };
   state.project = p;
+  syncPostedView(p);
   state.clipId = p.clips[0]?.id || null;
   $('#ed-name').textContent = p.name;
   if (profInfo) renderProfileBar(); // вверху — профиль ЭТОГО проекта: в его аккаунты грузятся клипы
@@ -2846,6 +2847,30 @@ const targetsOf = (c) => {
   const t = c.targets || {};
   return { tt: t.tt !== false, yt: t.yt !== false };
 };
+// «Выложено» — отдельно для каждого профиля (у каждого свои аккаунты): клип, выложенный из одного
+// профиля, можно выложить и из другого. c.postedIn = { [id профиля]: { tt, yt } }; c.posted — отметки
+// текущего профиля проекта (по ним работает всё остальное).
+const projProfId = () => (profInfo ? profById(projProfile()).id : projProfile());
+function syncPostedView(p) {
+  const pid = profInfo ? profById(p.profile || 'p1').id : p.profile || 'p1';
+  for (const c of p.clips || []) {
+    if (!c.postedIn) c.postedIn = c.posted && Object.values(c.posted).some(Boolean) ? { [pid]: { ...c.posted } } : {};
+    c.posted = { ...(c.postedIn[pid] || {}) };
+  }
+}
+function markPosted(c, pf, on) {
+  const pid = projProfId();
+  const mine = { ...((c.postedIn || {})[pid] || {}), [pf]: Boolean(on) };
+  c.postedIn = { ...(c.postedIn || {}), [pid]: mine };
+  c.posted = { ...mine };
+}
+// где ещё выложен клип (другие профили): «Дота 2: TT»
+function postedElsewhere(c) {
+  const pid = projProfId();
+  return Object.entries(c.postedIn || {})
+    .filter(([id, m]) => id !== pid && m && PLATFORMS.some((k) => m[k]))
+    .map(([id, m]) => `${(profInfo && profInfo.list.find((x) => x.id === id) || { name: id }).name}: ${PLATFORMS.filter((k) => m[k]).map((k) => PF_SHORT[k]).join(' ')}`);
+}
 const isPosted = (c) => Boolean(c.posted && PLATFORMS.some((k) => c.posted[k] && targetsOf(c)[k]));
 
 // Предупреждения по окну планирования TikTok (30 дней) — только если клип грузится в TikTok
@@ -2879,7 +2904,8 @@ function renderPlanTable() {
         .map((c) => {
           const t = targetsOf(c);
           const posted = PLATFORMS.filter((k) => c.posted && c.posted[k]).map((k) => PF_SHORT[k]);
-          const note = [c.plan ? planWarn(c.plan, c) : '', c.exportedPath ? '' : tr('не экспортирован'), posted.length ? tr('выложено: {p}', { p: posted.join(' ') }) : '']
+          const elsewhere = postedElsewhere(c);
+          const note = [c.plan ? planWarn(c.plan, c) : '', c.exportedPath ? '' : tr('не экспортирован'), posted.length ? tr('выложено: {p}', { p: posted.join(' ') }) : '', elsewhere.length ? tr('в другом профиле — {p}', { p: elsewhere.join(', ') }) : '']
             .filter(Boolean)
             .join('; ');
           return `<tr data-id="${c.id}" class="${planPick.has(c.id) ? 'pick' : ''}"><td><input type="checkbox" class="pl-sel" ${planPick.has(c.id) ? 'checked' : ''}></td>
@@ -2982,7 +3008,8 @@ function openPlan() {
   if (!state.project) return;
   {
     const pr = profById(projProfile());
-    $('#plan-profile').innerHTML = pr ? `${esc(tr('Загрузка в профиль «{n}»', { n: pr.name }))} — TikTok: ${accountText(pr, 'tt')}` : '';
+    $('#plan-profile').innerHTML = pr ? `${esc(tr('Загрузка в профиль «{n}»', { n: pr.name }))} — TikTok: ${accountText(pr, 'tt')}${pr.login.tt ? ` <button class="ghost tiny" id="plan-studio">${esc(tr('Открыть TikTok Studio'))}</button>` : ''}` : '';
+    if ($('#plan-studio')) $('#plan-studio').onclick = () => api.profileStudio(pr.id, 'tt').catch((e) => toast(e.message, 'err'));
   }
   const t = new Date(Date.now() + 86400000);
   $('#plan-start').value = `${t.getFullYear()}-${pad2(t.getMonth() + 1)}-${pad2(t.getDate())}`;
@@ -3327,7 +3354,7 @@ async function startAutoPlan() {
     }
     const want = new Date(c.plan).getTime();
     if (hit) {
-      c.posted = { ...(c.posted || {}), tt: true };
+      markPosted(c, 'tt', true);
       c.ttId = hit.id;
       scheduleSave();
       const sameTime = hit.scheduled && Math.abs(hit.scheduled - want) < 6 * 60000;
@@ -3459,7 +3486,8 @@ for (const row of $$('#publish .pub-row')) {
   };
   $('[data-posted]', row).onchange = (e) => {
     const c = curClip();
-    updateClip({ posted: { ...(c.posted || {}), [pf]: e.target.checked } }, { list: true });
+    markPosted(c, pf, e.target.checked);
+    updateClip({}, { list: true });
   };
   $('[data-target]', row).onchange = (e) => {
     const c = curClip();
@@ -3488,7 +3516,7 @@ api.onPublish(({ platform, type, clipId, text, auto }) => {
   if (tk && type === 'closed' && !auto) tk.done(tr('окно закрыто'));
   if (type === 'attached') toast(tr('{p}: видео прикреплено.', { p: name }), 'ok');
   if (type === 'posted' && c) {
-    c.posted = { ...(c.posted || {}), [platform]: true };
+    markPosted(c, platform, true);
     scheduleSave();
     renderClipList();
     if (curClip() === c) fillPublish(c);
@@ -4043,6 +4071,9 @@ $('#prof-select').onchange = async (e) => {
       await api.saveProject(p.dir, { profile: to.id });
       p.profile = to.id;
       profInfo = await api.setActiveProfile(to.id);
+      syncPostedView(p); // отметки «выложено» — уже нового профиля; прежние остаются за старым
+      scheduleSave();
+      renderClipList();
       renderProfileBar();
       if (curClip()) fillPublish(curClip());
       toast(tr('Проект перенесён в профиль «{n}» — клипы будут грузиться туда.', { n: to.name }), 'ok');
@@ -4076,7 +4107,7 @@ function renderProfiles() {
         .map(
           (pf) => `<div class="prof-acc" data-pf="${pf}"><b>${PF_NAME[pf]}</b><span class="small">${accountText(pr, pf)}</span>
           <span class="row gap"><button class="${pr.login[pf] ? 'ghost' : 'primary'} tiny" data-login>${pr.login[pf] ? tr('Сменить аккаунт') : tr('Войти')}</button>
-          ${pr.login[pf] ? `<button class="ghost tiny danger" data-logout>${tr('Выйти')}</button>` : ''}</span></div>`
+          ${pr.login[pf] ? `<button class="ghost tiny" data-studio title="${esc(tr('Ролики этого аккаунта: удалить, изменить, проверить запланированные'))}">Studio</button><button class="ghost tiny danger" data-logout>${tr('Выйти')}</button>` : ''}</span></div>`
         )
         .join('')}
       <label class="field small prof-vocab">${tr('Словарь для распознавания речи — имена, игровые и тематические слова через запятую')}
@@ -4131,6 +4162,8 @@ function renderProfiles() {
           toast(e.message, 'err');
         }
       };
+      const st = $('[data-studio]', row);
+      if (st) st.onclick = () => api.profileStudio(id, pf).catch((e) => toast(e.message, 'err'));
       const out = $('[data-logout]', row);
       if (out) out.onclick = async () => {
         if (!confirm(tr('Выйти из {p} в профиле «{n}»?', { p: PF_NAME[pf], n: profById(id).name }))) return;
@@ -4336,7 +4369,7 @@ async function syncPostedFromStats() {
     const s = clipStats(c);
     for (const pf of ['tt', 'yt']) {
       if (s[pf] && !(c.posted && c.posted[pf])) {
-        c.posted = { ...(c.posted || {}), [pf]: true };
+        markPosted(c, pf, true);
         changed = true;
       }
     }

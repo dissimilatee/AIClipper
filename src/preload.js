@@ -67,6 +67,7 @@ contextBridge.exposeInMainWorld('api', {
   removeProfile: (id) => call('profiles:remove', id),
   renameProfile: (id, name) => call('profiles:rename', id, name),
   profileLogin: (id, pf) => call('profiles:login', id, pf),
+  profileStudio: (id, pf) => call('profiles:studio', id, pf),
   profileLogout: (id, pf) => call('profiles:logout', id, pf),
   onProfilesChanged: on('profiles-changed'),
   onAiProgress: on('ai:progress'),

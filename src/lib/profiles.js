@@ -89,6 +89,8 @@ const PLATFORMS = {
     origins: ['https://www.tiktok.com'],
     cookie: 'sessionid',
     login: 'https://www.tiktok.com/login?redirect_url=https%3A%2F%2Fwww.tiktok.com%2Ftiktokstudio',
+    studio: 'https://www.tiktok.com/tiktokstudio/content',
+    studioName: 'TikTok Studio',
   },
   yt: {
     name: 'YouTube',
@@ -97,6 +99,8 @@ const PLATFORMS = {
     cookie: 'SAPISID',
     cookieDomain: 'youtube.com',
     login: 'https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fstudio.youtube.com%2F',
+    studio: 'https://studio.youtube.com/',
+    studioName: 'YouTube Studio',
   },
 };
 
@@ -122,10 +126,12 @@ function popupHandler(id) {
 }
 
 // окно входа в аккаунт площадки внутри профиля; onClosed — когда человек его закрыл
-function login(id, pf, onClosed = () => {}) {
+// studio = true — то же окно, но сразу на списке роликов аккаунта (TikTok Studio / YouTube Studio):
+// там человек сам удаляет или правит публикации этого профиля
+function login(id, pf, onClosed = () => {}, studio = false) {
   const P = PLATFORMS[pf];
   if (!P) throw new Error('unknown platform');
-  const key = id + ':' + pf;
+  const key = id + ':' + pf + (studio ? ':studio' : '');
   if (loginWins[key] && !loginWins[key].isDestroyed()) {
     loginWins[key].focus();
     return true;
@@ -134,7 +140,7 @@ function login(id, pf, onClosed = () => {}) {
   const w = new BrowserWindow({
     width: 1000,
     height: 820,
-    title: tr('Вход в {p} — профиль «{n}»', { p: P.name, n: prof.name }),
+    title: studio ? `${P.studioName} — ${tr('профиль «{n}»', { n: prof.name })}` : tr('Вход в {p} — профиль «{n}»', { p: P.name, n: prof.name }),
     backgroundColor: '#16161c',
     webPreferences: { session: sessionFor(id), sandbox: true, contextIsolation: true },
   });
@@ -145,7 +151,7 @@ function login(id, pf, onClosed = () => {}) {
     onClosed();
   });
   loginWins[key] = w;
-  w.loadURL(P.login);
+  w.loadURL(studio ? P.studio : P.login);
   return true;
 }
 
