@@ -61,7 +61,7 @@ function isUrl(s) {
   return /^https?:\/\//i.test(String(s).trim());
 }
 
-function create({ source, outputDir, profile = 'p1', campaign = null }) {
+function create({ source, outputDir, profile = 'p1', campaign = null, cutMode = 'moments' }) {
   const url = isUrl(source);
   const base = url ? 'YouTube' : path.parse(source).name;
   let dir = path.join(outputDir, `${stamp()} ${slug(base)}`);
@@ -77,6 +77,7 @@ function create({ source, outputDir, profile = 'p1', campaign = null }) {
     status: 'new',
     createdAt: Date.now(),
     campaign: campaign || null,
+    cutMode: cutMode === 'whole' ? 'whole' : 'moments', // «Лучшие моменты» или «Всё видео целиком»
     clips: [],
     style: null,
     profile,
@@ -569,10 +570,18 @@ async function processProject(dir, settings, emit) {
     }
     emit('transcribe', 100, tr('Распознано слов: {n}', { n: words.length }));
     if (!project.clips.length) {
-      emit('ai', 5, tr('ИИ читает транскрипт и ищет лучшие моменты…'));
       // правила кампании (если проект к ней привязан) — для нарезки
       const campaign = require('./campaigns').forProject(project);
-      project.clips = await ai.findClips({ project, words, settings, key: project.dir, peaks: loadPeaks(project), campaign });
+      if (project.cutMode === 'whole') {
+        emit('ai', 3, tr('ИИ нарезает всё видео на законченные куски…'));
+        project.clips = await ai.segmentVideo({
+          project, words, settings, key: project.dir, peaks: loadPeaks(project), campaign,
+          onProgress: (pct) => emit('ai', Math.max(3, pct), tr('ИИ нарезает всё видео на законченные куски… {p}%', { p: Math.round(pct) })),
+        });
+      } else {
+        emit('ai', 5, tr('ИИ читает транскрипт и ищет лучшие моменты…'));
+        project.clips = await ai.findClips({ project, words, settings, key: project.dir, peaks: loadPeaks(project), campaign });
+      }
       emit('ai', 100, tr('Найдено клипов: {n}', { n: project.clips.length }));
     }
     await frameClips(project, (pct) => emit('faces', pct, tr('Ищу лица и подбираю кадр 9:16…')));

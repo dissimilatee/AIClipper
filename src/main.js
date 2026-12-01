@@ -192,7 +192,7 @@ handle('project:create', (source) => {
   const s = settings.load();
   if (!projects.isUrl(source) && !fs.existsSync(source)) throw new Error(tr('Файл не найден: {path}', { path: source }));
   const camp = s.activeCampaign && campaigns.get(s.activeCampaign) ? s.activeCampaign : null;
-  return projects.create({ source, outputDir: s.outputDir, profile: profiles.active(s).id, campaign: camp });
+  return projects.create({ source, outputDir: s.outputDir, profile: profiles.active(s).id, campaign: camp, cutMode: s.cutMode });
 });
 
 // ---------- фоновая обработка ----------
@@ -317,7 +317,15 @@ handle('ai:findClips', async (dir, opts) => {
   const p = projects.load(dir);
   const words = projects.loadWords(p);
   if (!words) throw new Error(tr('Нет транскрипта'));
-  p.clips = await ai.findClips({ project: p, words, settings: s, key: 'ai:' + dir, peaks: projects.loadPeaks(p), campaign: campaigns.forProject(p), ...opts });
+  const common = { project: p, words, settings: s, key: 'ai:' + dir, peaks: projects.loadPeaks(p), campaign: campaigns.forProject(p), ...opts };
+  if (opts && opts.mode === 'whole') {
+    // всё видео целиком: клипы подряд заменяют прежние
+    p.clips = await ai.segmentVideo({ ...common, onProgress: (pct) => send('ai:progress', { dir, pct }) });
+    p.cutMode = 'whole';
+  } else {
+    p.clips = await ai.findClips(common);
+    if (opts && opts.mode === 'moments') p.cutMode = 'moments';
+  }
   projects.save(p);
   await projects.frameClips(p, () => {}, 'ai:' + dir);
   return p.clips;
@@ -442,6 +450,7 @@ handle('campaigns:pickBanner', async (id) => {
 });
 handle('campaigns:setRulesFile', (id, file) => campaigns.setRulesFile(id, file));
 handle('campaigns:setBannerFile', (id, file) => campaigns.setBannerFile(id, file));
+handle('campaigns:bannerOptions', (id, patch) => campaigns.setBannerOptions(id, patch));
 // ИИ разбирает правила в чек-лист; утверждает его человек
 handle('campaigns:parse', async (id) => {
   const c = campaigns.get(id);

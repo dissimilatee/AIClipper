@@ -40,7 +40,7 @@ const bins = () => ({
 // Запущенные процессы по ключу (id проекта / экспорта) — чтобы их можно было отменить.
 const running = new Map();
 
-function run(cmd, args, { key, cwd, env, input, onStdout, onStderr, allowFail } = {}) {
+function run(cmd, args, { key, cwd, env, input, onStdout, onStderr, allowFail, binary } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { cwd, env: env || ENV });
     // ffmpeg, whisper и анализ лиц — фоновая работа: пониженный приоритет, чтобы браузер, музыка и сама
@@ -60,7 +60,9 @@ function run(cmd, args, { key, cwd, env, input, onStdout, onStderr, allowFail } 
     }
     let stdout = '';
     let stderr = '';
+    const chunks = binary ? [] : null; // binary: сырые байты вывода (кадры для анализа)
     child.stdout.on('data', (d) => {
+      if (chunks) chunks.push(d);
       const s = d.toString();
       stdout += s;
       if (stdout.length > 2_000_000) stdout = stdout.slice(-1_000_000);
@@ -88,7 +90,7 @@ function run(cmd, args, { key, cwd, env, input, onStdout, onStderr, allowFail } 
         const tail = stderr.trim().split('\n').slice(-8).join('\n');
         return reject(new Error(tr('{cmd} завершился с кодом {code}:\n{tail}', { cmd: path.basename(cmd), code, tail })));
       }
-      resolve({ stdout, stderr, code });
+      resolve({ stdout, stderr, code, stdoutBuf: chunks ? Buffer.concat(chunks) : null });
     });
   });
 }

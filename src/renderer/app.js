@@ -928,6 +928,7 @@ $('#btn-add-clip').onclick = () => {
 $$('.tab').forEach((t) => (t.onclick = () => {
   $$('.tab').forEach((x) => x.classList.toggle('active', x === t));
   $$('.tab-pane').forEach((p) => p.classList.toggle('active', p.dataset.pane === t.dataset.tab));
+  if (t.dataset.tab === 'text') renderTranscript();
 }));
 
 // ---------- стиль ----------
@@ -1047,7 +1048,88 @@ $('#s-preset-save').onclick = async () => {
 
 // ---------- транскрипт ----------
 
+// ---- редактор субтитров: строка = группа слов, как она показывается на экране ----
+function renderSubs() {
+  const c = curClip();
+  const el = $('#sub-list');
+  if (!el) return;
+  if (!c || !state.project.words) {
+    el.innerHTML = '';
+    return;
+  }
+  // поле, которое сейчас редактируют, не перерисовываем
+  if (el.contains(document.activeElement)) return;
+  const groups = getGroups(c);
+  el.innerHTML = groups.length
+    ? groups
+        .map((g, gi) => `<div class="sub-row" data-g="${gi}"><span class="sub-t">${fmtTime(g.start)}</span><input type="text" value="${esc(g.words.map((w) => w.t).join(' '))}" data-orig="${esc(g.words.map((w) => w.t).join(' '))}"></div>`)
+        .join('')
+    : `<span class="muted small">${esc(tr('В этом отрезке нет речи'))}</span>`;
+  for (const row of $$('.sub-row', el)) {
+    const g = groups[Number(row.dataset.g)];
+    const inp = $('input', row);
+    inp.onfocus = () => {
+      video.pause();
+      seek(state.project.words[g.words[0].i].s + 0.01);
+    };
+    inp.onkeydown = (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        inp.blur();
+        const next = row.nextElementSibling && $('input', row.nextElementSibling);
+        if (next) next.focus();
+      } else if (e.key === 'Escape') {
+        inp.value = inp.dataset.orig;
+        inp.blur();
+      }
+    };
+    inp.onchange = () => applySubEdit(g, inp.value);
+  }
+}
+// Новый текст строки → слова транскрипта. Число слов в транскрипте не меняется (на их номера опираются
+// вырезанные слова клипов): лишние слова дописываются к соседним, недостающие становятся пустыми
+// (пропадают из субтитров, звук остаётся). Время показа строки на экране не меняется.
+function applySubEdit(g, text) {
+  const W = state.project.words;
+  const idx = g.words.map((w) => w.i);
+  const toks = String(text || '').trim().split(/\s+/).filter(Boolean);
+  const n = idx.length;
+  const parts = [];
+  if (toks.length <= n) for (let k = 0; k < n; k++) parts.push(toks[k] || '');
+  else {
+    // токенов больше, чем слов: делим поровну, по порядку
+    let pos = 0;
+    for (let k = 0; k < n; k++) {
+      const take = Math.round(((k + 1) * toks.length) / n) - pos;
+      parts.push(toks.slice(pos, pos + take).join(' '));
+      pos += take;
+    }
+  }
+  let changed = false;
+  idx.forEach((wi, k) => {
+    if (W[wi].t !== parts[k]) {
+      W[wi].t = parts[k];
+      changed = true;
+    }
+  });
+  if (!changed) return;
+  state.wordsVersion = (state.wordsVersion || 0) + 1;
+  groupsCache.key = '';
+  // старые файлы клипов с этими словами больше не совпадают с субтитрами
+  const a = W[idx[0]].s;
+  const b = W[idx[n - 1]].e;
+  for (const c of state.project.clips) if (c.exportedPath && c.start < b && c.end > a) c.exportedPath = null;
+  changeVersion++;
+  kickFrame();
+  renderClipList();
+  if (curClip()) fillPublish(curClip());
+  api.saveProject(state.project.dir, { words: W, clips: state.project.clips }).catch((er) => toast(er.message, 'err'));
+  renderTranscript();
+  toast(tr('Субтитр исправлен'), 'ok');
+}
+
 function renderTranscript() {
+  renderSubs();
   const c = curClip();
   const el = $('#transcript');
   if (!c) { el.innerHTML = ''; return; }
@@ -1057,7 +1139,7 @@ function renderTranscript() {
   words.forEach((w, i) => {
     if (w.e <= c.start || w.s >= c.end) return;
     const kw = (c.keywords || []).includes(R.normWord(w.t));
-    html.push(`<span data-i="${i}" class="${tl.cut.has(i) ? 'cut' : ''}${kw ? ' kw' : ''}">${esc(w.t)}</span>`);
+    html.push(`<span data-i="${i}" class="${tl.cut.has(i) ? 'cut' : ''}${kw ? ' kw' : ''}${w.t ? '' : ' gone'}">${w.t ? esc(w.t) : '·'}</span>`);
   });
   el.innerHTML = html.join(' ') || `<span class="muted">${tr('В этом отрезке нет речи')}</span>`;
 }
@@ -1388,7 +1470,7 @@ function kickFrame() {
 function frame() {
   frameReq = 0;
   if (!$('#screen-editor').classList.contains('active') || !state.project) return;
-  if (!video.paused || drag) kickFrame();
+  if (!video.paused || drag || bannerPlay.active) kickFrame();
   const c = curClip();
   const p = state.project;
   const W = canvas.width;
@@ -1400,11 +1482,12 @@ function frame() {
   }
   // перерисовываем, только если что-то изменилось (экономит процессор, в том числе во время экспорта)
   const withFiller = ClipTracking.hasFiller(c);
-  const drawKey = `${video.currentTime}|${video.paused}|${video.readyState}|${changeVersion}|${W}x${H}|${c.id}` +
+  const drawKey = `${video.currentTime}|${video.paused}|${video.readyState}|${changeVersion}|${W}x${H}|${c.id}|${bannerPlay.active ? performance.now() : ''}` +
     (withFiller ? `|${fillerVideo.currentTime}|${fillerVideo.readyState}` : '');
   if (drawKey === lastDrawKey) return;
   lastDrawKey = drawKey;
   const tl = getTimeline(c);
+  checkBannerInsert(c, tl);
   if (!video.paused) {
     // перескакиваем вырезанные паузы, как в готовом клипе
     const next = tl.nextKept(video.currentTime);
@@ -1423,7 +1506,7 @@ function frame() {
   const groups = getGroups(c);
   const st = style();
   overlayBoxes = { title: null, caption: null };
-  if (srcT >= 0 && srcT <= c.end - c.start) {
+  if (srcT >= 0 && srcT <= c.end - c.start && !bannerPlay.active) {
     const ov = R.stateAt(groups, c, st, t, tl.duration);
     overlayBoxes = R.drawOverlay(ctx, W, H, { clip: c, groups, style: st, state: ov, project: p });
     // на паузе между фразами показываем ближайшую фразу полупрозрачной — чтобы было что перетаскивать
@@ -1664,14 +1747,15 @@ async function exportClips(clips) {
     // Конвейер: пока ffmpeg кодирует клип, программа уже рисует субтитры следующего (1–5 с на клип).
     // Если следующий клип успели поправить, его субтитры рисуются заново — в файл всегда идёт текущее.
     const overlaySig = (c) =>
-      JSON.stringify([{ ...c, exportedPath: 0, posted: 0, plan: 0, targets: 0, selected: 0, ttId: 0 }, p.style, p.bannerZone || null, (p.words || []).filter((w) => w.s < c.end + 1 && w.e > c.start - 1)]);
+      JSON.stringify([{ ...c, exportedPath: 0, posted: 0, plan: 0, targets: 0, selected: 0, ttId: 0 }, p.style, p.bannerZone || null, campaignKey(), (p.words || []).filter((w) => w.s < c.end + 1 && w.e > c.start - 1)]);
     const prepare = async (id) => {
       const c = id && p.clips.find((x) => x.id === id);
       if (!c) return null;
       const fix = await captionsOffFace(c);
       if (fix) groupsCache.key = '';
       const sig = overlaySig(c);
-      return { id, fix, sig, frames: await R.renderOverlayFrames(c, p.words, p.style, p) };
+      const frames = await R.renderOverlayFrames(c, p.words, p.style, p);
+      return { id, fix, sig, frames: await withBannerGap(frames, insertFor(getTimeline(c).duration)) };
     };
     let prep = prepare(ids[0]).catch(() => null);
     for (curIdx = 0; curIdx < ids.length; curIdx++) {
@@ -1758,8 +1842,27 @@ $('#btn-ai').onclick = () => {
   $('#ai-status').textContent = '';
   $('#ai-run').disabled = false;
   $('#ai-append').checked = state.project.clips.length > 0;
+  setAiMode(state.project.cutMode || (state.settings && state.settings.cutMode) || 'moments');
   $('#modal-ai').classList.remove('hidden');
 };
+let aiMode = 'moments';
+function setAiMode(m) {
+  aiMode = m === 'whole' ? 'whole' : 'moments';
+  $$('#ai-mode button').forEach((b) => b.classList.toggle('on', b.dataset.v === aiMode));
+  const whole = aiMode === 'whole';
+  $('#ai-count-box').classList.toggle('hidden', whole);
+  $('#ai-append-box').classList.toggle('hidden', whole);
+  $('#ai-run').textContent = whole ? tr('Нарезать всё видео') : tr('Найти');
+  $('#ai-mode-note').textContent = whole
+    ? tr('Всё видео режется подряд на клипы нужной длины. ИИ ставит границы по смыслу: клип начинается с начала фразы и заканчивается, когда фраза договорена. Текущие клипы заменятся. Длинное видео — несколько минут.')
+    : tr('ИИ выбирает только самые яркие моменты: реакции, смешное, неожиданное.');
+}
+$$('#ai-mode button').forEach((b) => (b.onclick = () => setAiMode(b.dataset.v)));
+api.onAiProgress(({ dir, pct }) => {
+  if (state.project && state.project.dir === dir && !$('#modal-ai').classList.contains('hidden')) {
+    $('#ai-status').textContent = tr('ИИ нарезает всё видео на законченные куски… {p}%', { p: Math.round(pct) });
+  }
+});
 $('#ai-cancel').onclick = () => $('#modal-ai').classList.add('hidden');
 $('#ai-run').onclick = async () => {
   const p = state.project;
@@ -1772,13 +1875,20 @@ $('#ai-run').onclick = async () => {
     const minD = Number($('#ai-min').value);
     const maxD = Math.min(59, Number($('#ai-max').value));
     if (!(maxD > minD)) throw new Error(tr('Максимальная длина должна быть больше минимальной'));
+    if (aiMode === 'whole' && p.clips.length && !confirm(tr('Нарезать всё видео заново? Текущие клипы ({n}) заменятся.', { n: p.clips.length }))) {
+      $('#ai-run').disabled = false;
+      $('#ai-status').textContent = '';
+      return;
+    }
     const clips = await api.findClips(p.dir, {
+      mode: aiMode,
       count: Number($('#ai-count').value),
       minDuration: minD,
       maxDuration: maxD,
       hint: $('#ai-hint').value.trim(),
-      append: $('#ai-append').checked,
+      append: aiMode === 'whole' ? false : $('#ai-append').checked,
     });
+    p.cutMode = aiMode;
     const before = new Set(p.clips.map((c) => c.id));
     p.clips = clips;
     const fresh = clips.find((c) => !before.has(c.id));
@@ -2647,6 +2757,12 @@ api.onPublish(({ platform, type, clipId }) => {
 let campList = { list: [], active: null };
 async function loadCampaigns() {
   campList = await api.listCampaigns();
+  const mode = $('#home-mode');
+  mode.value = (state.settings && state.settings.cutMode) || 'moments';
+  mode.onchange = () => {
+    state.settings = { ...(state.settings || {}), cutMode: mode.value };
+    api.setSettings({ cutMode: mode.value }).catch(() => {});
+  };
   const sel = $('#home-camp');
   sel.innerHTML = `<option value="">${esc(tr('— без кампании —'))}</option>` + campList.list.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
   sel.value = campList.list.some((c) => c.id === campList.active) ? campList.active : '';
@@ -2696,8 +2812,14 @@ function drawBanner(ctx, W, H, t, duration) {
   const c = state.campaign;
   if (!c || !c.banner || !bannerMedia.ready || !bannerMedia.el) return;
   const cfg = bannerCfg();
-  const win = ClipLayout.bannerWindow(cfg, duration);
   const el = bannerMedia.el;
+  if (ClipLayout.bannerInsert(cfg, c.banner, duration)) {
+    if (!bannerPlay.active) return;
+    const box = ClipLayout.bannerBox(cfg, c.banner.w, c.banner.h);
+    ctx.drawImage(el, (box.x * W) / ClipLayout.OUT_W, (box.y * H) / ClipLayout.OUT_H, (box.w * W) / ClipLayout.OUT_W, (box.h * H) / ClipLayout.OUT_H);
+    return;
+  }
+  const win = ClipLayout.bannerWindow(cfg, duration);
   if (!win || t < win[0] || t > win[1]) {
     if (el.tagName === 'VIDEO' && !el.paused) el.pause();
     return;
@@ -2717,6 +2839,78 @@ function drawBanner(ctx, W, H, t, duration) {
   const ky = H / ClipLayout.OUT_H;
   ctx.drawImage(el, box.x * kx, box.y * ky, box.w * kx, box.h * ky);
 }
+// ---- видеобаннер «Пауза» в превью: клип замирает, баннер играет со звуком, потом клип продолжается ----
+const bannerPlay = { active: false, clipId: null, doneAt: null, at: 0 };
+const insertFor = (duration) => {
+  const b = state.campaign && state.campaign.banner;
+  return b ? ClipLayout.bannerInsert(bannerCfg(), b, duration) : null;
+};
+function checkBannerInsert(c, tl) {
+  const ins = insertFor(tl.duration);
+  const el = bannerMedia.el;
+  if (!ins || !bannerMedia.ready || !el || el.tagName !== 'VIDEO') return;
+  const t = tl.toOut(video.currentTime, true);
+  if (bannerPlay.clipId !== c.id) {
+    if (bannerPlay.active) stopBannerPlay(true);
+    bannerPlay.clipId = c.id;
+    bannerPlay.doneAt = null;
+  }
+  if (t < ins.at - 0.3) bannerPlay.doneAt = null; // перемотали назад — реклама покажется снова
+  if (bannerPlay.active) {
+    if (!video.paused) stopBannerPlay(true); // снова нажали «пуск» — реклама прерывается
+    return;
+  }
+  if (!video.paused && bannerPlay.doneAt == null && t >= ins.at - 0.04) startBannerPlay(ins);
+}
+function startBannerPlay(ins) {
+  const el = bannerMedia.el;
+  video.pause();
+  bannerPlay.active = true;
+  bannerPlay.at = ins.at;
+  el.loop = false;
+  el.muted = false;
+  el.currentTime = 0;
+  el.onended = () => stopBannerPlay(false);
+  el.play().catch(() => stopBannerPlay(false));
+  kickFrame();
+}
+function stopBannerPlay(interrupted) {
+  const el = bannerMedia.el;
+  bannerPlay.active = false;
+  bannerPlay.doneAt = bannerPlay.at;
+  if (el) {
+    el.onended = null;
+    el.pause();
+    el.muted = true;
+  }
+  if (!interrupted) video.play().catch(() => {});
+  kickFrame();
+}
+// Субтитры при экспорте: на время рекламы — пустой кадр, остальное сдвигается на её длину
+let blankPngP = null;
+const blankPng = () =>
+  (blankPngP = blankPngP || new OffscreenCanvas(ClipLayout.OUT_W, ClipLayout.OUT_H).convertToBlob({ type: 'image/png' }).then((b) => b.arrayBuffer()));
+async function withBannerGap(frames, ins) {
+  if (!ins || !frames.length) return frames;
+  const blank = await blankPng();
+  const out = [];
+  let acc = 0;
+  let done = false;
+  for (const f of frames) {
+    if (!done && acc + f.dur > ins.at - 1e-6) {
+      const a = ins.at - acc;
+      if (a > 0.001) out.push({ png: f.png, dur: a });
+      out.push({ png: blank, dur: ins.len });
+      const b = f.dur - Math.max(0, a);
+      if (b > 0.001) out.push({ png: f.png, dur: b });
+      done = true;
+    } else out.push(f);
+    acc += f.dur;
+  }
+  if (!done) out.push({ png: blank, dur: ins.len });
+  return out;
+}
+
 // Нарушения правил кампании для клипа (для отчёта экспорта и пакетной публикации)
 function campaignIssues(c, { forPost = false } = {}) {
   const camp = state.campaign;
@@ -2726,7 +2920,9 @@ function campaignIssues(c, { forPost = false } = {}) {
   else if (!camp.approved) out.push(tr('правила кампании «{n}» не утверждены', { n: camp.name }));
   if (!camp.banner) out.push(tr('у кампании нет баннера'));
   const k = camp.checklist && camp.checklist.clip;
-  const len = getTimeline(c).duration;
+  const baseLen = getTimeline(c).duration;
+  const insL = insertFor(baseLen);
+  const len = baseLen + (insL ? insL.len : 0);
   if (k && k.minSec && len < k.minSec - 0.5) out.push(tr('клип короче, чем требует кампания ({a} с < {b} с)', { a: Math.round(len), b: k.minSec }));
   if (k && k.maxSec && len > k.maxSec + 0.5) out.push(tr('клип длиннее, чем разрешает кампания ({a} с > {b} с)', { a: Math.round(len), b: k.maxSec }));
   const pfs = (camp.checklist && camp.checklist.platforms) || [];
@@ -2737,7 +2933,7 @@ function campaignIssues(c, { forPost = false } = {}) {
 // отпечаток баннера и его настроек: если они поменялись после экспорта, файл клипа устарел
 const campaignKey = () => {
   const c = state.campaign;
-  return c && c.banner ? JSON.stringify([c.id, c.banner.file, c.banner.w, c.banner.h, bannerCfg()]) : '';
+  return c && c.banner ? JSON.stringify([c.id, c.banner.file, c.banner.w, c.banner.h, c.banner.mode, c.banner.insertAt, c.banner.chroma, bannerCfg()]) : '';
 };
 
 // ---- вкладка «Кампания» ----
@@ -2761,10 +2957,42 @@ function renderCampaignTab() {
   if (document.activeElement !== $('#cp-rules-text')) $('#cp-rules-text').value = (r && r.text) || '';
   const b = c.banner;
   $('#cp-banner-info').innerHTML = b
-    ? `${b.kind === 'video' ? `<video src="${esc(api.fileUrl(b.previewPath || b.path))}" muted loop autoplay playsinline></video>` : `<img src="${esc(api.fileUrl(b.path))}?v=${esc(String(c.updated || ''))}" alt="">`}<span class="small muted">${esc(b.name)} · ${b.w}×${b.h}${b.duration ? ' · ' + Math.round(b.duration) + ' ' + tr('с') : ''}${b.kind !== 'image' ? ' · ' + (b.alpha ? tr('с прозрачностью') : tr('без прозрачности')) : ''}</span>`
+    ? `${b.kind === 'video' ? `<video src="${esc(api.fileUrl(b.previewPath || b.path))}" muted loop autoplay playsinline></video>` : `<img src="${esc(api.fileUrl(b.previewPath || b.path))}?v=${esc(String(c.updated || ''))}" alt="">`}<span class="small muted">${esc(b.name)} · ${b.w}×${b.h}${b.duration ? ' · ' + Math.round(b.duration) + ' ' + tr('с') : ''}${b.kind !== 'image' ? ' · ' + (b.alpha ? tr('с прозрачностью') : tr('без прозрачности')) : ''}</span>`
     : `<span class="small muted">${esc(tr('Баннер не выбран.'))}</span>`;
   $('#cp-banner-file').textContent = b ? tr('Заменить баннер…') : tr('Выбрать баннер…');
+  renderBannerOpts();
   renderChecklist();
+}
+function renderBannerOpts() {
+  const c = state.campaign;
+  const b = c && c.banner;
+  const el = $('#cp-banner-opts');
+  if (!b) {
+    el.innerHTML = '';
+    return;
+  }
+  const ch = b.chroma || { on: false };
+  const ins = b.kind === 'video' ? ClipLayout.bannerInsert(bannerCfg(), { ...b, insertAt: null }, 30) : null;
+  el.innerHTML = `
+    ${b.alpha ? '' : `<label class="chk small"><input type="checkbox" id="bo-chroma" ${ch.on ? 'checked' : ''}> ${esc(tr('Убрать зелёный фон (хромакей)'))}${ch.on && ch.auto ? ` <span class="muted">— ${esc(tr('найден зелёный фон'))}</span>` : ''}</label>
+    ${ch.on ? `<label class="field small">${esc(tr('Сила вырезания'))} <input type="range" id="bo-sim" min="0.05" max="0.45" step="0.01" value="${Number(ch.similarity) || 0.22}"></label>` : ''}`}
+    ${b.kind === 'video' ? `<label class="field small">${esc(tr('Как показывать видеобаннер'))} <select id="bo-mode">
+      <option value="insert" ${b.mode !== 'overlay' ? 'selected' : ''}>${esc(tr('Пауза: клип замирает, баннер играет со звуком'))}</option>
+      <option value="overlay" ${b.mode === 'overlay' ? 'selected' : ''}>${esc(tr('Поверх клипа: без звука, по кругу'))}</option></select></label>
+      ${b.mode !== 'overlay' ? `<label class="field small">${esc(tr('На какой секунде клипа вставить'))} <input type="number" id="bo-at" min="0" step="0.5" value="${b.insertAt ?? ''}" placeholder="${esc(tr('по правилам: {s} с', { s: ins ? (ins.at >= 30 ? tr('в конце') : ins.at) : 3 }))}"></label>
+      <p class="small muted">${esc(tr('Ролик станет длиннее на {s} с. Субтитры на время рекламы скрываются.', { s: Math.round(b.duration * 10) / 10 }))}${b.hasAudio ? '' : ' ' + esc(tr('У баннера нет звука.'))}</p>` : ''}` : ''}`;
+  const save = async (patch) => {
+    try {
+      state.campaign = await api.setBannerOptions(c.id, patch);
+      applyCampaign();
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  };
+  if ($('#bo-chroma')) $('#bo-chroma').onchange = (e) => save({ chroma: { on: e.target.checked } });
+  if ($('#bo-sim')) $('#bo-sim').onchange = (e) => save({ chroma: { on: true, similarity: Number(e.target.value) } });
+  if ($('#bo-mode')) $('#bo-mode').onchange = (e) => save({ mode: e.target.value });
+  if ($('#bo-at')) $('#bo-at').onchange = (e) => save({ insertAt: e.target.value === '' ? null : Number(e.target.value) });
 }
 const getK = (o, path) => path.split('.').reduce((a, k) => (a == null ? a : a[k]), o);
 function setK(o, path, v) {

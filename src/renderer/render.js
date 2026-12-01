@@ -73,6 +73,7 @@
     for (let i = 0; i < words.length; i++) {
       const w = words[i];
       if (w.e <= clip.start || w.s >= clip.end || tl.cut.has(i)) continue;
+      if (!String(w.t || '').trim()) continue; // слово стёрто в редакторе субтитров — только из субтитров, звук остаётся
       // время показа в субтитрах (vs/ve), если есть; s/e — границы для монтажа
       const ws = w.vs ?? w.s;
       const we = w.ve ?? w.e;

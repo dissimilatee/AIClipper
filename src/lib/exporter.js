@@ -184,68 +184,105 @@ async function exportClip({ project, clip, index, frames, settings, key, words, 
       filler = { path: fp, index: hasOverlay ? 2 : 1, offset: Layout.fillerOffset(clip, fd, duration) };
     }
     let graph;
-    let audioOut = null;
+    let aLab = null; // звук клипа в графе (до выравнивания громкости)
     if (jump) {
       graph = concatGraph(tl.segs, clip.start, project.hasAudio) + ';' + videoGraph(project, clip, tmp, duration, fps, '[vcat]', tl, filler && filler.index);
-      if (project.hasAudio) {
-        graph += settings.loudnorm ? ';[acat]loudnorm=I=-14:TP=-1.5:LRA=11[aout]' : ';[acat]anull[aout]';
-        audioOut = '[aout]';
-      }
+      if (project.hasAudio) aLab = '[acat]';
     } else {
       graph = videoGraph(project, clip, tmp, duration, fps, '[0:v]', null, filler && filler.index);
+      if (project.hasAudio) {
+        graph += ';[0:a]asetpts=PTS-STARTPTS[a0]';
+        aLab = '[a0]';
+      }
     }
     // баннер кампании — самым верхним слоем, чтобы его ничего не перекрывало
-    const box = banner && Layout.bannerBox(banner.cfg, banner.w, banner.h);
-    const win = box && Layout.bannerWindow(banner.cfg, duration);
-    const withBanner = Boolean(box && win && fs.existsSync(banner.path));
+    const hasBannerFile = Boolean(banner && banner.path && fs.existsSync(banner.path));
+    const box = hasBannerFile && Layout.bannerBox(banner.cfg, banner.w, banner.h);
+    // видеобаннер «Пауза»: клип замирает, баннер играет целиком со звуком, потом клип продолжается
+    const ins = box && Layout.bannerInsert(banner.cfg, banner, duration);
+    const win = box && (ins ? [ins.at, ins.at + ins.len] : Layout.bannerWindow(banner.cfg, duration));
+    const withBanner = Boolean(box && win);
+    const total = duration + (ins ? ins.len : 0);
     const vEnd = withBanner ? '[pre]' : '[v]';
-    if (hasOverlay) {
-      graph += `;[1:v]format=yuva420p,setpts=PTS-STARTPTS[ov];[base]format=yuv420p[basey];[basey][ov]overlay=0:0:eof_action=pass:format=yuv420${vEnd}`;
-    } else {
-      graph += `;[base]format=yuv420p${vEnd}`;
+    graph += ';[base]format=yuv420p[b0]';
+    let vCur = '[b0]';
+    if (ins) {
+      const T = ins.at.toFixed(3);
+      const B = ins.len.toFixed(3);
+      if (ins.at <= 0.05) graph += `;${vCur}tpad=start_mode=clone:start_duration=${B}[bfz]`;
+      else if (ins.at >= duration - 0.05) graph += `;${vCur}tpad=stop_mode=clone:stop_duration=${B}[bfz]`;
+      else
+        graph +=
+          `;${vCur}split[fa][fb];[fa]trim=end=${T},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=${B}[fa2]` +
+          `;[fb]trim=start=${T},setpts=PTS-STARTPTS[fb2];[fa2][fb2]concat=n=2:v=1:a=0[bfz]`;
+      vCur = '[bfz]';
     }
+    // субтитры (кадры оверлея уже с пустым местом на время баннера — см. renderer)
+    if (hasOverlay) graph += `;[1:v]format=yuva420p,setpts=PTS-STARTPTS[ov];${vCur}[ov]overlay=0:0:eof_action=pass:format=yuv420${vEnd}`;
+    else graph += `;${vCur}null${vEnd}`;
     const inputs = (hwDecode) => {
       const hw = hwDecode ? ['-hwaccel', 'videotoolbox'] : [];
       const a = ['-y', '-hide_banner', '-nostats', ...hw, '-ss', clip.start.toFixed(3), '-t', span.toFixed(3), '-i', project.sourcePath];
       if (hasOverlay) a.push('-f', 'concat', '-safe', '0', '-i', path.join(tmp, 'overlay.txt'));
       if (filler) a.push('-stream_loop', '-1', ...hw, '-ss', filler.offset.toFixed(3), '-i', filler.path);
-      // баннер: картинка — один кадр по кругу, GIF и видео — по кругу (прозрачность сохраняется, без аппаратного декодера)
+      // баннер: картинка — один кадр по кругу, GIF и видео — по кругу (в режиме «Пауза» видео — один раз)
       if (withBanner) {
         if (banner.kind === 'image') a.push('-loop', '1', '-framerate', String(fps), '-i', banner.path);
         else if (banner.kind === 'gif') a.push('-ignore_loop', '0', '-i', banner.path);
         else {
           // WEBM с прозрачностью: встроенный декодер VP8/VP9 теряет альфа-канал — нужен libvpx
           const dec = banner.alpha && banner.codec === 'vp9' ? ['-c:v', 'libvpx-vp9'] : banner.alpha && banner.codec === 'vp8' ? ['-c:v', 'libvpx'] : [];
-          a.push('-stream_loop', '-1', ...dec, '-i', banner.path);
+          a.push(...(ins ? [] : ['-stream_loop', '-1']), ...dec, '-i', banner.path);
         }
       }
       return a;
     };
     const bannerIndex = 1 + (hasOverlay ? 1 : 0) + (filler ? 1 : 0);
     if (withBanner) {
+      // зелёный фон баннера (хромакей) вырезается
+      const ck = banner.chroma && banner.chroma.on ? `chromakey=${banner.chroma.color || '0x00FF00'}:${Number(banner.chroma.similarity) || 0.2}:${Number(banner.chroma.blend) || 0.08},` : '';
       graph +=
-        `;[${bannerIndex}:v]scale=${box.w}:${box.h}:flags=lanczos,format=rgba,setpts=PTS-STARTPTS+${win[0].toFixed(3)}/TB[bn]` +
+        `;[${bannerIndex}:v]${ck}scale=${box.w}:${box.h}:flags=lanczos,format=rgba,setpts=PTS-STARTPTS+${win[0].toFixed(3)}/TB[bn]` +
         `;[pre][bn]overlay=${box.x}:${box.y}:enable='between(t,${win[0].toFixed(3)},${win[1].toFixed(3)})':eof_action=pass,format=yuv420p[v]`;
     }
-    const common = ['-filter_complex', graph, '-map', '[v]'];
-    if (project.hasAudio) {
-      if (audioOut) common.push('-map', audioOut);
-      else {
-        common.push('-map', '0:a:0?');
-        if (settings.loudnorm) common.push('-af', 'loudnorm=I=-14:TP=-1.5:LRA=11');
+    // звук: на время баннера звук клипа глушится, играет звук баннера
+    if (ins) {
+      const T = ins.at.toFixed(3);
+      const B = ins.len.toFixed(3);
+      if (!aLab) {
+        graph += `;aevalsrc=0:c=stereo:s=48000:d=${duration.toFixed(3)}[asil]`;
+        aLab = '[asil]';
       }
-      common.push('-c:a', 'aac', '-b:a', '192k', '-ar', '48000');
+      graph += `;${aLab}aresample=48000,aformat=channel_layouts=stereo[am]`;
+      if (ins.at <= 0.05) graph += `;[am]adelay=${Math.round(ins.len * 1000)}:all=1[ains]`;
+      else if (ins.at >= duration - 0.05) graph += `;[am]apad=pad_dur=${B}[ains]`;
+      else
+        graph +=
+          `;[am]asplit[aa][ab];[aa]atrim=end=${T},asetpts=PTS-STARTPTS,apad=pad_dur=${B}[aa2]` +
+          `;[ab]atrim=start=${T},asetpts=PTS-STARTPTS[ab2];[aa2][ab2]concat=n=2:v=0:a=1[ains]`;
+      aLab = '[ains]';
+      if (banner.hasAudio) {
+        graph += `;[${bannerIndex}:a]aresample=48000,aformat=channel_layouts=stereo,adelay=${Math.round(ins.at * 1000)}:all=1[bna];[ains][bna]amix=inputs=2:duration=first:normalize=0[amix]`;
+        aLab = '[amix]';
+      }
     }
-    common.push('-r', String(fps), '-t', duration.toFixed(3), '-movflags', '+faststart', '-progress', 'pipe:1');
+    let audioOut = null;
+    if (aLab) {
+      graph += settings.loudnorm ? `;${aLab}loudnorm=I=-14:TP=-1.5:LRA=11[aout]` : `;${aLab}anull[aout]`;
+      audioOut = '[aout]';
+    }
+    const common = ['-filter_complex', graph, '-map', '[v]'];
+    if (audioOut) common.push('-map', audioOut, '-c:a', 'aac', '-b:a', '192k', '-ar', '48000');
+    common.push('-r', String(fps), '-t', total.toFixed(3), '-movflags', '+faststart', '-progress', 'pipe:1');
 
     const hw = ['-c:v', 'h264_videotoolbox', '-b:v', '12M', '-maxrate', '16M', '-profile:v', 'high', '-allow_sw', '1'];
     const sw = ['-c:v', 'libx264', '-preset', 'medium', '-crf', '19', '-profile:v', 'high'];
     // кодирует и декодирует медиаблок чипа; если не вышло — всё программно, как раньше
     try {
-      await encode([...inputs(true), ...common, ...hw, outPath], key, duration, onProgress, tmp);
+      await encode([...inputs(true), ...common, ...hw, outPath], key, total, onProgress, tmp);
     } catch (e) {
       if (e.cancelled) throw e;
-      await encode([...inputs(false), ...common, ...sw, outPath], key, duration, onProgress, tmp);
+      await encode([...inputs(false), ...common, ...sw, outPath], key, total, onProgress, tmp);
     }
 
     writeCaptions(project, exportsDir, path.basename(outPath), clip);

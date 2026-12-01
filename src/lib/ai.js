@@ -35,6 +35,19 @@ const ClipItem = z.object({
     .describe('0–4 emojis to pop up next to key words'),
 });
 const ClipsSchema = z.object({ clips: z.array(ClipItem) });
+// «Всё видео целиком»: клипы подряд, без оценки «залетит / не залетит»
+const SegItem = z.object({
+  start: z.number().describe('Clip start, seconds — at the beginning of a sentence or thought'),
+  end: z.number().describe('Clip end, seconds — right after a sentence or thought is fully finished'),
+  titles: ClipItem.shape.titles,
+  caption: ClipItem.shape.caption,
+  hashtags: ClipItem.shape.hashtags,
+  interest: z.number().describe('1–10: how interesting this piece is on its own'),
+  about: ClipItem.shape.about,
+  keywords: ClipItem.shape.keywords,
+  emojis: ClipItem.shape.emojis,
+});
+const SegmentsSchema = z.object({ clips: z.array(SegItem) });
 const TitlesSchema = z.object({ titles: z.array(z.string()).describe('Exactly 3 new hook titles, best first') });
 // Правила кампании → чек-лист, который человек проверяет и утверждает.
 const num = (d) => z.number().nullable().describe(d + ' — null if the rules do not say');
@@ -57,6 +70,7 @@ const CampaignSchema = z.object({
     to: num('End second when timing is "range"'),
     lastSec: num('How many final seconds when timing is "last"'),
     minSeconds: num('Minimum number of seconds the banner must be visible'),
+    insertAt: num('For a video ad: the second of the clip at which it is inserted (the clip pauses while the ad plays with sound), if the rules say'),
     notes: z.array(z.string()).describe('Other banner requirements not covered above (opacity, must not be covered, animation, etc.), in the editor language'),
   }),
   caption: z.object({
@@ -391,6 +405,161 @@ ${transcriptText(words, 0, Infinity, L)}
   return append ? [...existing, ...clips] : clips;
 }
 
+// ---------- Всё видео целиком ----------
+// Видео режется подряд на клипы нужной длины. Границы выбирает ИИ — по смыслу: клип начинается с начала
+// фразы и заканчивается, когда фраза/мысль договорена. Потом границы ещё раз подгоняются к концам
+// предложений и паузам, чтобы ничего не обрывалось на полуслове. Транскрипт идёт кусками по ~8 минут.
+const SENT_END = /[.!?…]["»”)]*$/;
+// Граница после слова i: «sentence» — конец предложения (точка, ?, !, …), «pause» — заметная пауза, иначе ''.
+function breakAfter(words, i) {
+  const w = words[i];
+  const next = words[i + 1];
+  if (!next || SENT_END.test(w.t)) return 'sentence';
+  return next.s - w.e >= 0.7 ? 'pause' : '';
+}
+// Конец клипа — ближайший к выбору ИИ конец предложения в пределах длины; пауза — только если предложений
+// рядом нет. Так клип не захватывает первое слово следующей фразы («…приложил. У»).
+function naturalEnd(words, iEnd, minT, maxT) {
+  const pick = (kind, radius) => {
+    let best = -1;
+    let bestD = Infinity;
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      if (w.e < minT || w.e > maxT || breakAfter(words, i) !== kind) continue;
+      const d = Math.abs(w.e - words[iEnd].e);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return bestD <= radius ? best : -1;
+  };
+  if (breakAfter(words, iEnd) === 'sentence') return iEnd;
+  const s1 = pick('sentence', 6);
+  if (s1 >= 0) return s1;
+  if (breakAfter(words, iEnd) === 'pause') return iEnd;
+  const p1 = pick('pause', 4);
+  if (p1 >= 0) return p1;
+  // сплошная речь без точек: хотя бы после запятой с паузой и не на союзе («…выиграли его, и»)
+  let best = -1;
+  let bestD = Infinity;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const next = words[i + 1];
+    if (w.e < minT || w.e > maxT || !next || !/[,;:]$/.test(w.t) || next.s - w.e < 0.25) continue;
+    const d = Math.abs(w.e - words[iEnd].e);
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  if (best >= 0 && bestD <= 4) return best;
+  let i = iEnd;
+  while (i > 0 && CONJ.test(words[i].t) && words[i - 1].e >= minT) i--;
+  return i;
+}
+const CONJ = /^(и|а|но|или|что|чтобы|вот|у|в|на|с|к|по|за|не|и,|а,|that|and|but|or|so|the|a|to)$/i;
+// Начало клипа — начало предложения (после конца предыдущего), не раньше nonBefore; иначе — после паузы.
+function naturalStart(words, iStart, nonBefore) {
+  const kind = (i) => (i === 0 ? 'sentence' : breakAfter(words, i - 1));
+  if (kind(iStart) === 'sentence') return iStart;
+  for (const want of ['sentence', 'pause']) {
+    for (let d = 1; d < 60; d++) {
+      for (const i of [iStart - d, iStart + d]) {
+        if (i < 0 || i >= words.length || words[i].s < nonBefore) continue;
+        if (Math.abs(words[i].s - words[iStart].s) > 5) continue;
+        if (kind(i) === want) return i;
+      }
+    }
+  }
+  return iStart;
+}
+
+async function segmentVideo({ project, words, settings, hint, minDuration, maxDuration, key, peaks, campaign, onProgress = () => {} }) {
+  const cr = (campaign && campaign.checklist && campaign.checklist.clip) || {};
+  let minD = cr.minSec || minDuration || settings.minDuration || 20;
+  const maxD = Math.min(59, cr.maxSec || maxDuration || settings.maxDuration || 45);
+  if (!(maxD > minD)) minD = Math.max(3, maxD - 5);
+  if (!words || !words.length) throw new Error(tr('Нет транскрипта'));
+  const L = loudness(peaks);
+  const total = Math.min(project.duration || Infinity, words[words.length - 1].e + 1);
+  const CH = 480;
+  const system =
+    systemPrompt(settings) +
+    campaignPrompt(campaign) +
+    `\n\nMODE: WHOLE VIDEO. Ignore the "best moments only" selection above — here the editor wants the WHOLE video cut into consecutive clips, because all of it is interesting. Cover everything in order, without gaps. Skip only dead air (long silence, AFK, loading screens with nobody talking)${campaign ? ' and parts the campaign rules forbid' : ''}.
+Each clip must be a complete, self-contained piece: it starts at the beginning of a sentence or thought and ends right after a sentence or thought is fully finished — never in the middle of a word or a sentence. Prefer cutting where the topic or situation changes. Write hooks, captions and hashtags as usual for every clip.`;
+  const out = [];
+  let from = Math.max(0, words[0].s - 0.2);
+  let guard = 0;
+  while (from < total - Math.min(minD, 8) && guard++ < 200) {
+    const to = Math.min(total, from + CH);
+    const last = to >= total - 1;
+    onProgress(Math.min(99, ((from - words[0].s) / Math.max(1, total - words[0].s)) * 100));
+    const user = `Video: "${project.name}", duration ${fmt(project.duration)} s.
+
+Cut the part from ${fmt(from)} s to ${last ? 'the end' : `about ${fmt(to)} s`} into consecutive clips, each between ${minD} and ${maxD} seconds long. The first clip starts at the first sentence that begins at or after ${fmt(from)} s; every next clip starts where the previous one ended (or at the next sentence after dead air).${
+      last ? ' The last clip ends at the end of the speech.' : ` The last clip must end on a finished sentence between ${fmt(to - maxD)} and ${fmt(to + maxD)} s — the transcript below continues a bit further so you can see where that sentence ends.`
+    }${hint ? `\n\nExtra instructions from the editor: ${hint}` : ''}
+
+<transcript>
+${transcriptText(words, from, last ? Infinity : to + maxD + 30, L)}
+</transcript>`;
+    const r = await ask({ system, user, schema: SegmentsSchema, settings, key });
+    const got = r.clips.filter((c) => c.end > c.start).sort((a, b) => a.start - b.start);
+    let prevEnd = out.length ? out[out.length - 1].end : 0;
+    let advanced = false;
+    for (const c of got) {
+      if (c.end <= prevEnd + 1) continue;
+      const sn = snap(Math.max(c.start, prevEnd), c.end, words, project.duration);
+      if (!sn) continue;
+      let iS = words.findIndex((w) => w.s >= sn.start + 0.1);
+      let iE = -1;
+      for (let i = words.length - 1; i >= 0; i--) if (words[i].e <= sn.end) { iE = i; break; }
+      if (iS < 0 || iE < iS) continue;
+      iS = naturalStart(words, iS, prevEnd);
+      iE = naturalEnd(words, iE, words[iS].s + minD * 0.8, words[iS].s + maxD);
+      const start = Math.max(prevEnd, Math.round((words[iS].s - 0.15) * 100) / 100);
+      // запас после последнего слова — но не на следующее слово (иначе следующий клип начнётся без него)
+      const nextS = words[iE + 1] ? words[iE + 1].s - 0.03 : Infinity;
+      const end = Math.min(project.duration || Infinity, Math.round(Math.max(words[iE].e, Math.min(words[iE].e + 0.35, nextS)) * 100) / 100);
+      if (end - start < Math.min(minD, 8) || end - start > 60) continue;
+      const titles = c.titles.map((t) => t.trim()).filter(Boolean).slice(0, 3);
+      out.push({
+        id: Math.random().toString(36).slice(2, 10),
+        start,
+        end,
+        title: titles[0] || '',
+        titleOptions: titles,
+        caption: c.caption.trim(),
+        hashtags: c.hashtags.map((h) => h.replace(/^#/, '').trim()).filter(Boolean).slice(0, 5),
+        score: Math.round(Math.max(1, Math.min(10, Number(c.interest) || 5)) * 10),
+        about: (c.about || '').trim(),
+        reason: '',
+        keywords: [...new Set(c.keywords.map(norm).filter(Boolean))],
+        emojis: c.emojis.filter((e) => norm(e.word) && e.emoji).map((e) => ({ word: norm(e.word), emoji: e.emoji.trim() })),
+        mode: 'auto',
+        cropX: 0.5,
+        cropY: 0.5,
+        zoom: 1,
+        showTitle: true,
+        peakRise: L ? Math.round(maxRise(L, start, Math.min(end, start + 2))) : null,
+        selected: true,
+        cutPauses: true,
+        cutLevel: 'normal',
+        whole: true, // из режима «Всё видео целиком»
+      });
+      prevEnd = end;
+      advanced = true;
+    }
+    if (last) break;
+    // следующий кусок — с конца последнего клипа (если ИИ ничего не вернул — просто дальше)
+    from = advanced ? prevEnd : to;
+  }
+  onProgress(100);
+  return out; // по порядку в видео
+}
+
 // ---------- Действия над одним клипом ----------
 
 async function clipAction({ project, words, clip, action, settings, key, campaign }) {
@@ -464,4 +633,4 @@ async function claudeStatus() {
   }
 }
 
-module.exports = { findClips, clipAction, parseCampaign, buildSegments, claudeStatus, norm, loudness };
+module.exports = { findClips, segmentVideo, clipAction, parseCampaign, buildSegments, claudeStatus, norm, loudness };

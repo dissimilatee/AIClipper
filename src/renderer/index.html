@@ -26,7 +26,10 @@
           <input id="url-input" type="text" placeholder="…или вставьте ссылку на YouTube" />
           <button id="btn-url" class="primary">Загрузить</button>
         </div>
-        <label class="home-camp small muted">Кампания для новых видео <select id="home-camp"></select></label>
+        <div class="home-opts">
+          <label class="home-camp small muted">Как резать <select id="home-mode"><option value="moments">Лучшие моменты</option><option value="whole">Всё видео целиком</option></select></label>
+          <label class="home-camp small muted">Кампания для новых видео <select id="home-camp"></select></label>
+        </div>
         <div id="deps-warn"></div>
       </div>
       <div class="projects">
@@ -104,7 +107,7 @@
         <div class="tabs">
           <button data-tab="clip" class="tab active">Клип</button>
           <button data-tab="style" class="tab">Стиль</button>
-          <button data-tab="text" class="tab">Текст</button>
+          <button data-tab="text" class="tab">Субтитры</button>
           <button data-tab="camp" class="tab">Кампания</button>
         </div>
 
@@ -298,6 +301,7 @@
 
             <h4>2. Баннер</h4>
             <div id="cp-banner-info" class="cp-banner"></div>
+            <div id="cp-banner-opts" class="cp-banner-opts"></div>
             <div class="row gap"><button id="cp-banner-file" class="ghost small">Выбрать баннер…</button></div>
 
             <h4>3. Что требуют правила</h4>
@@ -309,6 +313,10 @@
         </div>
 
         <div class="tab-pane" data-pane="text">
+          <h4>Субтитры клипа</h4>
+          <p class="small muted">Каждая строка — один субтитр на экране. Исправьте текст и нажмите Enter (или просто уйдите из поля) — превью обновится сразу. Время показа слов сохраняется. Стёрли строку целиком — она пропадёт из субтитров, а звук останется.</p>
+          <div id="sub-list" class="sub-list"></div>
+          <h4>Текст речи по словам</h4>
           <p class="small muted">Текст речи в клипе. Клик — перейти к слову, двойной клик — исправить ошибку распознавания, ⌥-клик — вырезать/вернуть, ⇧-клик — ключевое слово.</p>
           <div id="transcript"></div>
         </div>
@@ -388,15 +396,17 @@
   <div id="modal-ai" class="modal hidden">
     <div class="modal-card narrow">
       <h2>Найти клипы с помощью ИИ</h2>
+      <div id="ai-mode" class="seg ai-mode"><button data-v="moments" class="on">Лучшие моменты</button><button data-v="whole">Всё видео целиком</button></div>
+      <p id="ai-mode-note" class="small muted"></p>
       <div class="grid3">
-        <label class="field">Клипов <input id="ai-count" type="number" min="1" max="30" /></label>
+        <label class="field" id="ai-count-box">Клипов <input id="ai-count" type="number" min="1" max="30" /></label>
         <label class="field">Мин. длина, с <input id="ai-min" type="number" min="5" max="59" /></label>
         <label class="field">Макс. длина, с <input id="ai-max" type="number" min="5" max="59" /></label>
       </div>
       <label class="field">Пожелания (необязательно)
         <textarea id="ai-hint" rows="3" placeholder="Например: только смешные моменты; моменты про деньги; без рекламы спонсора"></textarea>
       </label>
-      <label class="chk"><input type="checkbox" id="ai-append" checked /> Добавить к существующим (иначе заменить)</label>
+      <label class="chk" id="ai-append-box"><input type="checkbox" id="ai-append" checked /> Добавить к существующим (иначе заменить)</label>
       <div id="ai-status" class="small muted"></div>
       <div class="row gap end">
         <button id="ai-cancel" class="ghost">Отмена</button>

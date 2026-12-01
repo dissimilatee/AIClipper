@@ -200,5 +200,22 @@
     return a < b ? [a, b] : null;
   }
 
-  return { OUT_W, OUT_H, compute, cropRect, streamGeom, fillerOffset, STREAM_DEFAULTS, bannerBox, bannerWindow };
+  // Режим видеобаннера «Пауза»: в секунду at клип замирает на кадре, его звук глушится, баннер играет
+  // целиком со своим звуком (len секунд), потом клип продолжается. Готовый ролик длиннее на len.
+  // banner — файл баннера кампании (kind, duration, mode, insertAt), cfg — баннер из правил.
+  function bannerInsert(cfg, banner, duration) {
+    if (!banner || banner.kind !== 'video' || !(banner.duration > 0)) return null;
+    const mode = banner.mode || 'insert';
+    if (mode !== 'insert') return null;
+    let at;
+    if (Number.isFinite(banner.insertAt)) at = banner.insertAt;
+    else if (cfg && Number.isFinite(cfg.insertAt)) at = cfg.insertAt;
+    else if (cfg && cfg.timing === 'range' && Number.isFinite(cfg.from)) at = cfg.from;
+    else if (cfg && cfg.timing === 'last') at = duration;
+    else at = Math.min(3, duration);
+    at = Math.max(0, Math.min(duration, at));
+    return { at, len: banner.duration };
+  }
+
+  return { OUT_W, OUT_H, compute, cropRect, streamGeom, fillerOffset, STREAM_DEFAULTS, bannerBox, bannerWindow, bannerInsert };
 });

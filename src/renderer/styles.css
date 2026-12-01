@@ -328,3 +328,12 @@ input[type=date], input[type=datetime-local] { color-scheme: dark; }
 #cp-approved .warn { color: var(--warn); }
 .cp-sec .row.gap { flex-wrap: wrap; }
 .cp-sec .row.gap > .field { min-width: 110px; }
+/* режим нарезки */
+.home-opts { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.ai-mode { margin: 4px 0 6px; }
+/* редактор субтитров */
+.sub-list { display: flex; flex-direction: column; gap: 4px; max-height: 46vh; overflow: auto; margin-bottom: 10px; }
+.sub-row { display: flex; align-items: center; gap: 8px; }
+.sub-row .sub-t { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 42px; }
+.sub-row input { flex: 1; padding: 5px 8px; font-size: 13px; }
+#transcript span.gone { opacity: 0.35; }

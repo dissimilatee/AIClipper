@@ -125,6 +125,68 @@ async function probeBanner(file) {
   }
 }
 
+// Зелёный фон (хромакей): смотрим края первого кадра. Если почти весь край зелёный — это фон,
+// его цвет и берём как ключ.
+async function detectChroma(file, kind) {
+  const { ffmpeg } = bins();
+  const at = kind === 'video' ? ['-ss', '0.3'] : [];
+  const r = await run(ffmpeg, ['-hide_banner', '-nostats', ...at, '-i', file, '-frames:v', '1', '-vf', 'scale=48:27:flags=area,format=rgb24', '-f', 'rawvideo', '-'], {
+    allowFail: true,
+    binary: true,
+  });
+  const buf = r.stdoutBuf || Buffer.alloc(0);
+  const W = 48;
+  const H = 27;
+  if (buf.length < W * H * 3) return { on: false };
+  const px = (x, y) => {
+    const i = (y * W + x) * 3;
+    return [buf[i], buf[i + 1], buf[i + 2]];
+  };
+  const border = [];
+  for (let x = 0; x < W; x++) border.push(px(x, 0), px(x, H - 1));
+  for (let y = 1; y < H - 1; y++) border.push(px(0, y), px(W - 1, y));
+  const green = border.filter(([r, g, b]) => g > 90 && g > r * 1.35 && g > b * 1.35);
+  if (green.length < border.length * 0.6) return { on: false };
+  const avg = [0, 1, 2].map((k) => Math.round(green.reduce((n, p) => n + p[k], 0) / green.length));
+  const hex = '0x' + avg.map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase();
+  return { on: true, color: hex, similarity: 0.22, blend: 0.08, auto: true };
+}
+
+async function hasAudioStream(file) {
+  const { ffprobe } = bins();
+  const r = await run(ffprobe, ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=index', '-of', 'csv=p=0', file], { allowFail: true });
+  return Boolean(String(r.stdout).trim());
+}
+
+// Копия баннера для превью в программе: с вырезанным зелёным фоном и (у видео) со звуком.
+// Chromium не играет ProRes/HEVC и не умеет хромакей — поэтому копия. В экспорт идёт оригинал.
+async function makePreview(id, b) {
+  const dir = dirOf(id);
+  for (const f of fs.readdirSync(dir)) if (f.startsWith('banner.preview')) fs.rmSync(path.join(dir, f), { force: true });
+  const src = path.join(dir, b.file);
+  const ck = b.chroma && b.chroma.on ? `chromakey=${b.chroma.color}:${b.chroma.similarity}:${b.chroma.blend},` : '';
+  const { ffmpeg } = bins();
+  if (b.kind === 'video') {
+    const needs = ck || !['h264', 'vp8', 'vp9', 'av1'].includes(b.codec);
+    if (!needs) return null;
+    const out = 'banner.preview.' + Date.now().toString(36) + '.webm';
+    const scale = b.w > 960 ? 'scale=960:-2,' : '';
+    const alpha = ck || b.alpha;
+    await run(
+      ffmpeg,
+      ['-y', '-hide_banner', '-nostats', ...(b.alpha && b.codec === 'vp9' ? ['-c:v', 'libvpx-vp9'] : []), '-i', src, '-vf', `${ck}${scale}format=${alpha ? 'yuva420p' : 'yuv420p'}`,
+        '-c:v', 'libvpx-vp9', '-pix_fmt', alpha ? 'yuva420p' : 'yuv420p', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '2M',
+        ...(b.hasAudio ? ['-c:a', 'libopus', '-b:a', '128k'] : ['-an']), path.join(dir, out)],
+      { allowFail: true }
+    );
+    return fs.existsSync(path.join(dir, out)) ? out : null;
+  }
+  if (!ck) return null;
+  const out = 'banner.preview.' + Date.now().toString(36) + '.png';
+  await run(ffmpeg, ['-y', '-hide_banner', '-nostats', '-i', src, '-frames:v', '1', '-vf', `${ck}format=rgba`, path.join(dir, out)], { allowFail: true });
+  return fs.existsSync(path.join(dir, out)) ? out : null;
+}
+
 async function setBannerFile(id, file) {
   const c = get(id);
   if (!c) throw new Error(tr('Кампания не найдена'));
@@ -136,25 +198,49 @@ async function setBannerFile(id, file) {
   for (const f of fs.readdirSync(dirOf(id))) if (f.startsWith('banner.')) fs.rmSync(path.join(dirOf(id), f), { force: true });
   const stored = 'banner.' + ext;
   fs.copyFileSync(file, path.join(dirOf(id), stored));
-  // Превью в программе (Chromium) не играет ProRes/HEVC с прозрачностью — для него делаем лёгкую копию WEBM
-  // с сохранением прозрачности. В экспорт идёт оригинал.
-  let preview = null;
-  if (kind === 'video' && !['h264', 'vp8', 'vp9', 'av1'].includes(info.codec)) {
-    preview = 'banner.preview.webm';
-    const { ffmpeg } = bins();
-    const scale = info.w > 960 ? ['-vf', 'scale=960:-2'] : [];
-    await run(ffmpeg, ['-y', '-hide_banner', '-nostats', '-i', file, '-an', ...scale, '-c:v', 'libvpx-vp9', '-pix_fmt', info.alpha ? 'yuva420p' : 'yuv420p', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '2M', path.join(dirOf(id), preview)], {
-      allowFail: true,
-    });
-    if (!fs.existsSync(path.join(dirOf(id), preview))) preview = null;
+  const b = {
+    file: stored,
+    name: path.basename(file),
+    kind,
+    w: info.w,
+    h: info.h,
+    duration: kind === 'image' ? 0 : info.duration,
+    codec: info.codec,
+    alpha: info.alpha,
+    hasAudio: kind === 'video' ? await hasAudioStream(file) : false,
+    // у прозрачного баннера зелёный фон не ищем
+    chroma: info.alpha ? { on: false } : await detectChroma(file, kind),
+    // видеобаннер по умолчанию — «Пауза»: клип замирает, баннер играет со звуком
+    mode: kind === 'video' ? 'insert' : 'overlay',
+    insertAt: null,
+  };
+  b.preview = await makePreview(id, b);
+  return save({ ...c, banner: b });
+}
+
+// Настройки показа баннера: хромакей, режим (пауза / поверх видео), секунда вставки
+async function setBannerOptions(id, patch) {
+  const c = get(id);
+  if (!c || !c.banner) throw new Error(tr('Кампания не найдена'));
+  const b = { ...c.banner };
+  delete b.path;
+  delete b.previewPath;
+  if (patch.mode === 'insert' || patch.mode === 'overlay') b.mode = patch.mode;
+  if ('insertAt' in patch) b.insertAt = Number.isFinite(Number(patch.insertAt)) && patch.insertAt !== null && patch.insertAt !== '' ? Math.max(0, Number(patch.insertAt)) : null;
+  let rebuild = false;
+  if (patch.chroma) {
+    const ch = { ...(b.chroma || {}), ...patch.chroma, auto: false };
+    if (!ch.color) ch.color = '0x00FF00';
+    if (!(ch.similarity > 0)) ch.similarity = 0.22;
+    if (!(ch.blend >= 0)) ch.blend = 0.08;
+    b.chroma = ch;
+    rebuild = true;
   }
-  return save({
-    ...c,
-    banner: { file: stored, preview, name: path.basename(file), kind, w: info.w, h: info.h, duration: kind === 'image' ? 0 : info.duration, codec: info.codec, alpha: info.alpha },
-  });
+  if (rebuild) b.preview = await makePreview(id, b);
+  return save({ ...c, banner: b });
 }
 
 // Кампания проекта (если привязана и существует)
 const forProject = (project) => (project && project.campaign ? get(project.campaign) : null);
 
-module.exports = { list, get, create, update, remove, setRulesFile, setBannerFile, forProject, RULE_EXT, IMAGE_EXT, VIDEO_EXT };
+module.exports = { list, get, create, update, remove, setRulesFile, setBannerFile, setBannerOptions, forProject, RULE_EXT, IMAGE_EXT, VIDEO_EXT };
