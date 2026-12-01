@@ -337,10 +337,11 @@
           <option value="auto">Как в системе · System</option><option value="ru">Русский</option><option value="uk">Українська</option><option value="en">English</option>
         </select>
       </label>
-      <div class="field" data-help="provider">Как подключать ИИ (Claude)
+      <div class="field" data-help="provider">Как подключать ИИ
         <div class="seg" id="set-provider">
           <button data-v="subscription">Подписка Claude Pro</button>
           <button data-v="api">API-ключ</button>
+          <button data-v="gemini">Gemini (Google)</button>
         </div>
       </div>
       <div id="set-sub-box" class="sub-box">
@@ -348,12 +349,20 @@
         <div class="row gap"><button id="set-sub-connect" class="small primary">Подключить Claude</button><button id="set-sub-refresh" class="small ghost">Проверить</button></div>
         <pre id="set-sub-log" class="deps-log hidden"></pre>
         <p class="small muted">Запросы идут в лимиты вашей подписки (общие с чатом claude.ai), отдельно ничего не оплачивается. Подходит для личного использования.</p>
+        <label class="chk small"><input type="checkbox" id="set-fallback" /> Если Claude недоступен (кончился лимит или не подключён) — использовать Gemini</label>
+        <div id="set-fallback-state" class="small muted"></div>
+      </div>
+      <div id="set-gem-box" class="sub-box hidden">
+        <div id="set-gem-state" class="small"></div>
+        <div class="row gap"><button id="set-gem-connect" class="small primary">Подключить Gemini</button><button id="set-gem-refresh" class="small ghost">Проверить</button></div>
+        <label class="field small">Модель Gemini <input id="set-gem-model" type="text" list="set-gem-models" placeholder="по умолчанию" autocomplete="off" /><datalist id="set-gem-models"></datalist></label>
+        <p class="small muted">Работает через приложение Gemini для Mac (Antigravity CLI) и ваш Google-аккаунт — запросы идут в его лимиты, отдельно ничего не оплачивается.</p>
       </div>
       <label class="field" id="set-key-box">API-ключ Anthropic
         <input id="set-key" type="password" placeholder="sk-ant-…" autocomplete="off" />
         <span id="set-key-state" class="small muted"></span>
       </label>
-      <label class="field">Модель Claude
+      <label class="field" id="set-model-box">Модель Claude
         <select id="set-model">
           <option value="claude-opus-5-5">Claude Opus 5.5 — лучшее качество (по умолчанию)</option>
           <option value="claude-sonnet-5-5">Claude Sonnet 5.5 — быстрее, меньше тратит лимит</option>

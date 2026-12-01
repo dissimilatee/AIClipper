@@ -143,6 +143,20 @@ handle('claude:connect', async () => {
   return { ...st, terminal: true };
 });
 
+// ---------- Подключение Gemini (Antigravity CLI из приложения Gemini) ----------
+handle('gemini:status', () => ai.geminiStatus());
+// Открывает agy в Терминале: при первом запуске он даёт ссылку/открывает браузер для входа Google-аккаунтом.
+handle('gemini:connect', async () => {
+  const st = await ai.geminiStatus();
+  if (!st.installed || st.loggedIn) return st;
+  const body = `echo "=== ${tr('Вход в Gemini')} ==="
+echo "${tr('Войдите Google-аккаунтом в открывшемся браузере (или по ссылке ниже). Когда вход завершится, закройте это окно и нажмите «Проверить» в AIClipper.')}"
+echo
+"${st.path}"`;
+  await shell.openPath(writeCommand('connect-gemini.command', body));
+  return { ...st, terminal: true };
+});
+
 // Исправить ослышки в субтитрах (Claude): scope 'clip' — один клип, 'clips' — все клипы проекта
 handle('ai:fixTranscript', async (dir, scope, clipId) => {
   const s = settings.load();

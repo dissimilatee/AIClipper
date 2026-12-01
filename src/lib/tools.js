@@ -35,6 +35,15 @@ const bins = () => ({
   ytdlp: findBin('yt-dlp'),
   whisper: findBin('whisper-cli', 'whisper-cpp'),
   claude: findBin('claude'),
+  // Antigravity CLI из приложения Gemini (вход Google-аккаунтом) — второй способ подключить ИИ
+  agy: ['/Applications/Gemini.app/Contents/Helpers/agy', path.join(HOME, 'Applications/Gemini.app/Contents/Helpers/agy')].find((p) => {
+    try {
+      fs.accessSync(p, fs.constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }) || findBin('agy'),
 });
 
 // Запущенные процессы по ключу (id проекта / экспорта) — чтобы их можно было отменить.

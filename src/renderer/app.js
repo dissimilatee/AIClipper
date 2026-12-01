@@ -53,6 +53,11 @@ const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 function explainError(msg) {
   const m = String(msg || '');
   const rules = [
+    [/Запасной Gemini/i, 'Claude недоступен, и запасной Gemini тоже: подключите любой из них в Настройках.', false],
+    [/Gemini не подключ/i, 'Подключите Gemini: Настройки → «Подключить Gemini».', false],
+    [/лимит Gemini/i, 'Закончился лимит Gemini — подождите или переключитесь на Claude в Настройках.', false],
+    [/приложение Gemini/i, 'Установите приложение Gemini для Mac.', false],
+    [/Ошибка Gemini/i, 'Сбой на стороне ИИ — обычно помогает повтор чуть позже.', true],
     [/Claude не подключ|not logged in|\/login|authentication/i, 'Подключите Claude: Настройки → «Подключить Claude».', false],
     [/лимит подписки|usage limit|limit reached|rate limit|429/i, 'Закончился лимит Claude — подождите, пока он обновится, и запустите снова.', false],
     [/Отменено|cancelled/i, '', false],
@@ -388,6 +393,8 @@ const style = () => state.project.style;
 
 async function refreshHome() {
   [state.settings, state.deps, state.claude] = await Promise.all([api.getSettings(), api.checkDeps(), api.claudeStatus()]);
+  const sv = state.settings;
+  state.gemini = sv.aiProvider === 'gemini' || (sv.aiProvider !== 'api' && sv.aiFallbackGemini) ? await api.geminiStatus() : null;
   await loadProfiles();
   loadCampaigns().catch(() => {});
   renderDeps();
@@ -452,7 +459,11 @@ function renderDeps() {
   if (s.aiProvider === 'api' && !s.hasApiKey) {
     out.push(`<div class="warn-box">${tr('Не задан API-ключ Anthropic — без него ИИ не сможет искать моменты.')}<br><button class="small" data-open-settings>${tr('Указать ключ')}</button></div>`);
   }
-  if (s.aiProvider !== 'api' && state.claude && !state.claude.loggedIn) {
+  if (s.aiProvider === 'gemini' && state.gemini && !state.gemini.loggedIn) {
+    out.push(`<div class="warn-box">${state.gemini.installed ? tr('Gemini не подключён — без него ИИ не сможет искать моменты.') : tr('Не найдено приложение Gemini для Mac — без него ИИ через Gemini не работает.')}<br><button class="small primary" data-open-settings>${tr('Подключить Gemini')}</button></div>`);
+  }
+  const geminiBackup = s.aiFallbackGemini && state.gemini && state.gemini.loggedIn;
+  if (s.aiProvider !== 'api' && s.aiProvider !== 'gemini' && state.claude && !state.claude.loggedIn && !geminiBackup) {
     out.push(`<div class="warn-box">${tr('Claude не подключён — без него ИИ не сможет искать моменты. Используется ваша подписка Claude Pro, отдельно платить не нужно.')}<br><button class="small primary" data-open-settings>${tr('Подключить Claude')}</button></div>`);
   }
   $('#deps-warn').innerHTML = out.join('');
@@ -2372,7 +2383,60 @@ function renderProvider() {
   $$('#set-provider button').forEach((b) => b.classList.toggle('on', b.dataset.v === selectedProvider));
   $('#set-sub-box').classList.toggle('hidden', selectedProvider !== 'subscription');
   $('#set-key-box').classList.toggle('hidden', selectedProvider !== 'api');
+  $('#set-gem-box').classList.toggle('hidden', selectedProvider !== 'gemini');
+  $('#set-model-box').classList.toggle('hidden', selectedProvider === 'gemini');
+  if (selectedProvider === 'gemini' || (selectedProvider === 'subscription' && $('#set-fallback').checked)) refreshGeminiStatus();
 }
+$('#set-fallback').onchange = renderProvider;
+
+// Gemini: статус входа (agy models) и подключение (agy в Терминале → вход Google-аккаунтом в браузере)
+let geminiPoll = null;
+async function refreshGeminiStatus() {
+  const el = $('#set-gem-state');
+  const fb = $('#set-fallback-state');
+  const st = await api.geminiStatus();
+  state.gemini = st;
+  const btn = $('#set-gem-connect');
+  let text;
+  if (!st.installed) {
+    text = `<span class="err-text">${tr('Не найдено приложение Gemini для Mac.')}</span> ${tr('Установите его (в нём есть Antigravity CLI) и нажмите «Проверить».')}`;
+  } else if (st.loggedIn) {
+    text = `<span class="ok-text">${tr('✓ Gemini подключён')}</span>`;
+    clearInterval(geminiPoll);
+    geminiPoll = null;
+  } else {
+    text = `<span class="err-text">${tr('Не подключено.')}</span> ${tr('Нажмите кнопку — откроется вход Google-аккаунтом.')}`;
+  }
+  el.innerHTML = text;
+  fb.innerHTML = $('#set-fallback').checked ? `Gemini: ${text}` : '';
+  btn.disabled = !st.installed;
+  btn.textContent = st.loggedIn ? tr('Переподключить') : tr('Подключить Gemini');
+  btn.classList.toggle('primary', !st.loggedIn);
+  $('#set-gem-models').innerHTML = (st.models || []).map((m) => `<option value="${esc(m.split(/\s+/)[0])}">${esc(m)}</option>`).join('');
+  return st;
+}
+$('#set-gem-refresh').onclick = refreshGeminiStatus;
+$('#set-gem-connect').onclick = async () => {
+  const btn = $('#set-gem-connect');
+  btn.disabled = true;
+  try {
+    const st = await api.connectGemini();
+    if (st.terminal) {
+      toast(tr('Открыт Терминал: войдите в Google-аккаунт в браузере. Статус обновится сам.'), 'ok');
+      clearInterval(geminiPoll);
+      let n = 0;
+      geminiPoll = setInterval(async () => {
+        const s2 = await refreshGeminiStatus();
+        if (s2.loggedIn || ++n > 100 || $('#modal-settings').classList.contains('hidden')) { clearInterval(geminiPoll); geminiPoll = null; }
+      }, 3000);
+    }
+    await refreshGeminiStatus();
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+};
 $$('#set-provider button').forEach((b) => (b.onclick = () => { selectedProvider = b.dataset.v; renderProvider(); }));
 
 async function refreshClaudeStatus() {
@@ -2430,6 +2494,9 @@ async function openSettings() {
   [state.settings, state.deps] = await Promise.all([api.getSettings(), api.checkDeps()]);
   const s = state.settings;
   selectedProvider = s.aiProvider || 'subscription';
+  $('#set-fallback').checked = Boolean(s.aiFallbackGemini);
+  $('#set-gem-model').value = s.geminiModel || '';
+  $('#set-fallback-state').innerHTML = '';
   renderProvider();
   refreshClaudeStatus();
   $('#set-key').value = '';
@@ -2501,6 +2568,8 @@ $('#set-save').onclick = async () => {
   const patch = {
     uiLanguage: $('#set-uilang').value,
     aiProvider: selectedProvider,
+    aiFallbackGemini: $('#set-fallback').checked,
+    geminiModel: $('#set-gem-model').value.trim(),
     aiTextLanguage: $('#set-ailang').value,
     claudeModel: $('#set-model').value,
     whisperModel: selectedWhisper,
@@ -2545,7 +2614,7 @@ const HELP = {
   pacing: 'Паузы длиннее заданной и слова-паразиты вырезаются, получаются быстрые склейки. «Мягко» оставляет естественные паузы, «Сильно» — максимально плотный темп. Слова и паузы не теряются из исходника — это только монтаж.',
   keywords: 'ИИ отмечает в каждом клипе слова со смыслом: цифры, имена, эмоции. В субтитрах они выделяются цветом, а эмодзи всплывает, когда звучит слово.',
   safe: 'Красные зоны — места, где TikTok и Shorts рисуют свои кнопки, описание и ник. Субтитры и заголовок туда лучше не ставить.',
-  provider: '«Подписка» — запросы идут через Claude Code в лимиты вашей подписки Claude Pro, бесплатно сверх неё. «API-ключ» — оплата за каждый запрос отдельно.',
+  provider: '«Подписка» — запросы идут через Claude Code в лимиты вашей подписки Claude Pro, бесплатно сверх неё. «API-ключ» — оплата за каждый запрос отдельно. «Gemini» — через приложение Gemini для Mac и ваш Google-аккаунт; его же можно включить запасным, когда у Claude кончился лимит.',
   whisper: 'Whisper распознаёт речь прямо на вашем Mac, без интернета. Large v3 Turbo лучше всего понимает русский и украинский; меньшие модели быстрее, но ошибаются чаще.',
 };
 function installHelp() {

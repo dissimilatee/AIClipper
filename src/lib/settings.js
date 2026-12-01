@@ -6,7 +6,9 @@ const { app, safeStorage } = require('electron');
 
 const DEFAULTS = {
   uiLanguage: 'auto', // auto (язык системы) | ru | uk | en
-  aiProvider: 'subscription', // subscription (Claude Pro через Claude Code) | api
+  aiProvider: 'subscription', // subscription (Claude Pro через Claude Code) | api | gemini (Antigravity CLI)
+  aiFallbackGemini: false, // если Claude не подключён или кончился лимит — повторить запрос через Gemini
+  geminiModel: '', // пусто — модель по умолчанию в agy
   aiTextLanguage: 'auto', // auto | ru | uk | en — язык заголовков и описаний от ИИ
   claudeModel: 'claude-opus-5-5',
   whisperModel: 'ggml-large-v3-turbo-q5_0.bin',

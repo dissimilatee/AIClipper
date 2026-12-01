@@ -3,7 +3,10 @@
 //  - 'subscription' (по умолчанию): через Claude Code CLI, вход аккаунтом с подпиской Claude Pro/Max.
 //    Для личного использования: запросы идут в лимиты подписки, API не тарифицируется.
 //  - 'api': через Anthropic API по ключу (оплата за токены).
+//  - 'gemini': через Antigravity CLI из приложения Gemini, вход Google-аккаунтом.
 const os = require('os');
+const fs = require('fs');
+const path = require('path');
 const { t: tr } = require('../shared/i18n');
 const Anthropic = require('@anthropic-ai/sdk');
 const { betaZodOutputFormat } = require('@anthropic-ai/sdk/helpers/beta/zod');
@@ -262,20 +265,30 @@ function maxRise(L, a, b) {
 
 // ---------- Вызов модели ----------
 
-function friendlyCliError(text) {
+// Ошибка Claude с пометкой причины (code): 'auth' — не подключён, 'limit' — кончился лимит подписки.
+// По пометке решаем, переключаться ли на Gemini, — не зависит от языка интерфейса.
+function cliError(text) {
   const t = String(text || '');
+  let e;
   if (/not logged in|please run \/login|\/login|invalid api key|authentication|oauth|unauthori[sz]ed|401/i.test(t)) {
-    return tr('Claude не подключён. Откройте Настройки → «Подключить Claude» и войдите аккаунтом с подпиской.');
+    e = new Error(tr('Claude не подключён. Откройте Настройки → «Подключить Claude» и войдите аккаунтом с подпиской.'));
+    e.code = 'claude-auth';
+  } else if (/usage limit|limit reached|rate limit|429|reset|out of extra usage|credit balance/i.test(t)) {
+    e = new Error(tr('Достигнут лимит подписки Claude. Попробуйте позже.\n{detail}', { detail: t.slice(0, 300) }));
+    e.code = 'claude-limit';
+  } else {
+    e = new Error(tr('Ошибка Claude: {msg}', { msg: t.slice(0, 500) }));
   }
-  if (/usage limit|limit reached|rate limit|429|reset/i.test(t)) {
-    return tr('Достигнут лимит подписки Claude. Попробуйте позже.\n{detail}', { detail: t.slice(0, 300) });
-  }
-  return tr('Ошибка Claude: {msg}', { msg: t.slice(0, 500) });
+  return e;
 }
 
 async function askCli({ system, user, schema, settings, key, effort = 'high' }) {
   const { claude } = bins();
-  if (!claude) throw new Error(tr('Claude Code не установлен. Откройте Настройки → «Подключить Claude».'));
+  if (!claude) {
+    const e = new Error(tr('Claude Code не установлен. Откройте Настройки → «Подключить Claude».'));
+    e.code = 'claude-auth';
+    throw e;
+  }
   // Убираем переменные API, чтобы запрос гарантированно шёл через подписку, а не через платный API.
   const env = { ...ENV };
   delete env.ANTHROPIC_API_KEY;
@@ -293,9 +306,9 @@ async function askCli({ system, user, schema, settings, key, effort = 'high' }) 
   try {
     j = JSON.parse(r.stdout.trim().split('\n').filter(Boolean).pop());
   } catch {
-    throw new Error(friendlyCliError(r.stderr || r.stdout));
+    throw cliError(r.stderr || r.stdout);
   }
-  if (j.is_error || j.subtype !== 'success') throw new Error(friendlyCliError(j.result || j.subtype));
+  if (j.is_error || j.subtype !== 'success') throw cliError(j.result || j.subtype);
   let out = j.structured_output;
   if (!out && typeof j.result === 'string') {
     try {
@@ -342,8 +355,118 @@ async function askApi({ system, user, schema, settings }) {
   return response.parsed_output;
 }
 
-function ask(opts) {
-  return opts.settings.aiProvider === 'api' ? askApi(opts) : askCli(opts);
+// ---------- Gemini (Antigravity CLI из приложения Gemini, вход Google-аккаунтом) ----------
+// Запрос как у Claude: системный промпт + сообщение + JSON-схема ответа. У agy нет отдельного системного
+// промпта, поэтому склеиваем их в один текст. Запускаем в пустой временной папке и просим не трогать
+// инструменты — нужен только ответ по схеме.
+const GEMINI_AUTH = /authenticat|sign ?in|signed in|log ?in|unauthori[sz]ed|401/i;
+const stripFences = (s) => String(s || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+
+function geminiError(text) {
+  const t = String(text || '').trim();
+  const e = new Error(
+    GEMINI_AUTH.test(t)
+      ? tr('Gemini не подключён. Откройте Настройки → «Подключить Gemini» и войдите Google-аккаунтом.')
+      : /quota|rate limit|429|resource.?exhausted|limit/i.test(t)
+        ? tr('Достигнут лимит Gemini. Попробуйте позже.\n{detail}', { detail: t.slice(0, 300) })
+        : tr('Ошибка Gemini: {msg}', { msg: t.slice(0, 500) || '?' })
+  );
+  if (GEMINI_AUTH.test(t)) e.code = 'gemini-auth';
+  return e;
+}
+
+async function askGemini({ system, user, schema, settings, key, effort = 'high' }) {
+  const { agy } = bins();
+  if (!agy) throw new Error(tr('Не найдено приложение Gemini (Antigravity CLI). Установите Gemini для Mac и нажмите «Подключить Gemini» в Настройках.'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aiclipper-gemini-'));
+  try {
+    const schemaPath = path.join(dir, 'schema.json');
+    fs.writeFileSync(schemaPath, JSON.stringify(betaZodOutputFormat(schema).schema));
+    const head = [
+      'IMPORTANT: Do NOT call any tools, shell commands or file operations. Everything you need is in this message.',
+      'Respond ONLY with valid JSON that conforms to the provided JSON Schema — no other text.',
+      `\n<system_instructions>\n${system}\n</system_instructions>`,
+    ].join('\n');
+    let prompt = `${head}\n\n<user_request>\n${user}\n</user_request>`;
+    let input = null;
+    // очень длинный текст (транскрипт многочасового стрима) не влезет в аргумент команды — отдаём через stdin
+    if (Buffer.byteLength(prompt) > 400000) {
+      prompt = `${head}\n\nThe user request is provided on stdin. Process it completely.`;
+      input = user;
+    }
+    const args = ['-p', prompt, '--output-format', 'json', '--disable-slash-commands', '--effort', effort, '--json-schema', schemaPath, '--print-timeout', '20m'];
+    if (settings.geminiModel) args.push('--model', settings.geminiModel);
+    const r = await run(agy, args, { key, cwd: dir, input, allowFail: true });
+    const lines = r.stdout.trim().split('\n').filter(Boolean);
+    let j = null;
+    for (let i = lines.length - 1; i >= 0 && !j; i--) {
+      try {
+        const o = JSON.parse(lines[i]);
+        if (o && typeof o === 'object' && 'status' in o) j = o;
+      } catch {}
+    }
+    if (!j) throw geminiError(r.stderr || r.stdout);
+    if (j.status !== 'SUCCESS') throw geminiError(j.error || j.finished_reason || j.response || r.stderr);
+    let out = j.structured_output;
+    if (out == null) {
+      try {
+        out = JSON.parse(stripFences(j.response));
+      } catch {
+        // ответ с текстом вокруг JSON — берём от первой { до последней }
+        const s = String(j.response || '');
+        try {
+          out = JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1));
+        } catch {}
+      }
+    }
+    const parsed = schema.safeParse(out);
+    if (!parsed.success) throw new Error(tr('ИИ вернул ответ в неожиданном формате. Попробуйте ещё раз.'));
+    return parsed.data;
+  } finally {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {}
+  }
+}
+
+async function geminiStatus() {
+  const { agy } = bins();
+  if (!agy) return { installed: false, loggedIn: false };
+  try {
+    const r = await Promise.race([
+      run(agy, ['models'], { cwd: os.tmpdir(), allowFail: true }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 20000)),
+    ]);
+    const out = `${r.stdout}\n${r.stderr}`;
+    const loggedIn = r.code === 0 && !/sign in|authentication required|error:/i.test(out);
+    const models = loggedIn
+      ? out.split('\n').map((l) => l.trim()).filter((l) => l && !/^fetching|available models|^-+$/i.test(l)).slice(0, 30)
+      : [];
+    return { installed: true, loggedIn, path: agy, models };
+  } catch {
+    return { installed: true, loggedIn: false, path: agy };
+  }
+}
+
+// Куда идёт запрос: Claude (подписка), API-ключ или Gemini. С галочкой «если Claude недоступен —
+// Gemini» при кончившемся лимите или отключённом Claude тот же запрос повторяется через Gemini.
+async function ask(opts) {
+  const p = opts.settings.aiProvider;
+  if (p === 'api') return askApi(opts);
+  if (p === 'gemini') return askGemini(opts);
+  try {
+    return await askCli(opts);
+  } catch (e) {
+    if (!e.cancelled && opts.settings.aiFallbackGemini && /^claude-(auth|limit)$/.test(e.code || '') && bins().agy) {
+      try {
+        return await askGemini(opts);
+      } catch (g) {
+        if (g.cancelled) throw g;
+        throw new Error(`${e.message}\n\n${tr('Запасной Gemini тоже не сработал: {msg}', { msg: g.message })}`);
+      }
+    }
+    throw e;
+  }
 }
 
 // ---------- Поиск клипов ----------
@@ -721,4 +844,4 @@ async function claudeStatus() {
   }
 }
 
-module.exports = { findClips, segmentVideo, fixTranscript, clipAction, parseCampaign, buildSegments, claudeStatus, norm, loudness };
+module.exports = { findClips, segmentVideo, fixTranscript, clipAction, parseCampaign, buildSegments, claudeStatus, geminiStatus, norm, loudness };

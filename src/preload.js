@@ -36,6 +36,8 @@ contextBridge.exposeInMainWorld('api', {
   claudeStatus: () => call('claude:status'),
   ensureFaces: (dir, start, end) => call('faces:ensure', dir, start, end),
   connectClaude: () => call('claude:connect'),
+  geminiStatus: () => call('gemini:status'),
+  connectGemini: () => call('gemini:connect'),
   exportClip: (payload) => call('export:clip', payload),
   clipsDir: (dir, style) => call('export:dir', dir, style),
   writeReport: (dir, style, md) => call('export:report', dir, style, md),
