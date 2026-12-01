@@ -358,3 +358,4 @@ input[type=date], input[type=datetime-local] { color-scheme: dark; }
 .plan-rnd input[type=number] { width: 70px; }
 .prof-vocab { margin-top: 8px; }
 .prof-vocab textarea { font-size: 12px; }
+.plan-profile { margin: 8px 0 4px; }

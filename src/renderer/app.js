@@ -723,6 +723,7 @@ function openEditor(p) {
   state.project = p;
   state.clipId = p.clips[0]?.id || null;
   $('#ed-name').textContent = p.name;
+  if (profInfo) renderProfileBar(); // вверху — профиль ЭТОГО проекта: в его аккаунты грузятся клипы
   video.src = api.fileUrl(p.sourcePath);
   loadFiller();
   show('editor');
@@ -2054,6 +2055,7 @@ $('#btn-back').onclick = () => {
   video.load();
   state.project = null;
   show('home');
+  if (profInfo) renderProfileBar();
   refreshHome();
 };
 $('#btn-open-folder').onclick = async () => {
@@ -2978,6 +2980,10 @@ function planChanged() {
 }
 function openPlan() {
   if (!state.project) return;
+  {
+    const pr = profById(projProfile());
+    $('#plan-profile').innerHTML = pr ? `${esc(tr('Загрузка в профиль «{n}»', { n: pr.name }))} — TikTok: ${accountText(pr, 'tt')}` : '';
+  }
   const t = new Date(Date.now() + 86400000);
   $('#plan-start').value = `${t.getFullYear()}-${pad2(t.getMonth() + 1)}-${pad2(t.getDate())}`;
   $('#plan-times').value = (state.settings && state.settings.planTimes) || '12:00, 16:00, 20:00';
@@ -4009,18 +4015,46 @@ async function loadProfiles() {
   return profInfo;
 }
 
+// Вверху всегда видно, куда пойдут загрузки: в редакторе — профиль открытого проекта
+// (клипы грузятся в его аккаунты), на главном — профиль, чьи проекты показаны.
+const editorOpen = () => Boolean(state.project);
 function renderProfileBar() {
   const sel = $('#prof-select');
   sel.innerHTML = profInfo.list.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
-  sel.value = profInfo.active;
+  sel.value = editorOpen() ? profById(projProfile()).id : profInfo.active;
+  sel.title = editorOpen() ? tr('Профиль этого проекта — клипы загружаются в его аккаунты TikTok и YouTube') : '';
   $('#projects-title').textContent = tr('Проекты — {n}', { n: curProfile().name });
 }
 
 $('#prof-select').onchange = async (e) => {
-  profInfo = await api.setActiveProfile(e.target.value);
+  const id = e.target.value;
+  if (editorOpen()) {
+    // в открытом проекте выбор профиля = куда грузить его клипы: переносим проект в этот профиль
+    const p = state.project;
+    const from = profById(projProfile());
+    const to = profById(id);
+    if (!to || to.id === from.id) return renderProfileBar();
+    if ((autoRun && autoRun.running) || state.exporting) {
+      toast(tr('Сейчас идёт экспорт или публикация — дождитесь конца или остановите, потом меняйте профиль.'), 'err');
+      return renderProfileBar();
+    }
+    if (!confirm(tr('Перенести проект «{p}» из профиля «{a}» в «{b}»?\n\nКлипы этого проекта будут загружаться в аккаунты профиля «{b}».', { p: p.name, a: from.name, b: to.name }))) return renderProfileBar();
+    try {
+      await api.saveProject(p.dir, { profile: to.id });
+      p.profile = to.id;
+      profInfo = await api.setActiveProfile(to.id);
+      renderProfileBar();
+      if (curClip()) fillPublish(curClip());
+      toast(tr('Проект перенесён в профиль «{n}» — клипы будут грузиться туда.', { n: to.name }), 'ok');
+    } catch (er) {
+      toast(er.message, 'err');
+      renderProfileBar();
+    }
+    return;
+  }
+  profInfo = await api.setActiveProfile(id);
   renderProfileBar();
-  if ($('#screen-editor').classList.contains('active') && !state.exporting) $('#btn-back').click();
-  else refreshHome();
+  refreshHome();
   toast(tr('Профиль «{n}»', { n: curProfile().name }), 'ok');
 };
 

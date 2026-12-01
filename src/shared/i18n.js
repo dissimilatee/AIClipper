@@ -974,6 +974,12 @@
     "Сейчас реклама занимает: {w}% ширины экрана, {a}% площади экрана.": ["Зараз реклама займає: {w}% ширини екрана, {a}% площі екрана.", "The ad now covers {w}% of the screen width and {a}% of the screen area."],
     "Края рекламы обрезаны краем кадра — уменьшите ширину.": ["Краї реклами обрізані краєм кадру — зменште ширину.", "The ad's edges are cut off by the frame — reduce the width."],
     "(по размеру файла)": ["(за розміром файлу)", "(by file size)"],
+    // 1.9.11: профиль проекта вверху
+    "Профиль этого проекта — клипы загружаются в его аккаунты TikTok и YouTube": ["Профіль цього проєкту — кліпи завантажуються в його акаунти TikTok і YouTube", "This project's profile — clips are uploaded to its TikTok and YouTube accounts"],
+    "Сейчас идёт экспорт или публикация — дождитесь конца или остановите, потом меняйте профиль.": ["Зараз іде експорт або публікація — дочекайтеся кінця або зупиніть, потім змінюйте профіль.", "Export or publishing is in progress — wait for it to finish or stop it, then change the profile."],
+    "Перенести проект «{p}» из профиля «{a}» в «{b}»?\n\nКлипы этого проекта будут загружаться в аккаунты профиля «{b}».": ["Перенести проєкт «{p}» з профілю «{a}» у «{b}»?\n\nКліпи цього проєкту завантажуватимуться в акаунти профілю «{b}».", "Move project “{p}” from profile “{a}” to “{b}”?\n\nThis project's clips will be uploaded to the accounts of profile “{b}”."],
+    "Проект перенесён в профиль «{n}» — клипы будут грузиться туда.": ["Проєкт перенесено в профіль «{n}» — кліпи завантажуватимуться туди.", "Project moved to profile “{n}” — clips will be uploaded there."],
+    "Загрузка в профиль «{n}»": ["Завантаження в профіль «{n}»", "Uploading to profile “{n}”"],
   };
 
   let lang = 'ru';
