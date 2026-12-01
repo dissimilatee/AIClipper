@@ -9,6 +9,7 @@ const fs = require('fs');
 const { BaseWindow, WebContentsView, clipboard, shell, ipcMain } = require('electron');
 const { t: tr, getLang } = require('../shared/i18n');
 const profiles = require('./profiles');
+const ClipCaption = require('../shared/caption');
 
 const PAGES = {
   tt: { url: 'https://www.tiktok.com/tiktokstudio/upload', name: 'TikTok', maxDays: 30, minMin: 15 },
@@ -16,6 +17,8 @@ const PAGES = {
   // Reels по расписанию с компьютера — через Meta Business Suite (Instagram связан со страницей Facebook)
   ig: { url: 'https://www.instagram.com/', planUrl: 'https://business.facebook.com/latest/', name: 'Instagram Reels', maxDays: 29, minMin: 20 },
 };
+// проверка из исходников: страница-макет вместо настоящего TikTok
+if (process.env.AICLIPPER_TT_URL && !require('electron').app.isPackaged) PAGES.tt.url = process.env.AICLIPPER_TT_URL;
 const BAR = 66;
 const sessions = {}; // 'профиль:площадка' → { win, site, bar, clipId, onEvent, reset }
 
@@ -55,6 +58,10 @@ async function typeInto(wc, findJs, lines, { escape = false } = {}) {
   if (!found) return false;
   const dbg = wc.debugger;
   if (!dbg.isAttached()) dbg.attach('1.3');
+  // страница ведёт себя как окно в фокусе, даже если человек в это время работает в другом окне
+  // (иначе «выделить всё» и Enter не срабатывают и новый текст дописывается к старому)
+  await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+  await wc.executeJavaScript(`(() => { const el = ${findJs}; if (el) el.focus(); })()`);
   await sleep(150);
   await press(dbg, 'a', 'KeyA', 65, { modifiers: 4, commands: ['selectAll'] });
   await sleep(120);
@@ -76,67 +83,202 @@ async function typeInto(wc, findJs, lines, { escape = false } = {}) {
 
 const TIKTOK_FILL = fs.readFileSync(path.join(__dirname, '..', 'publish-bar', 'tiktok-fill.js'), 'utf8');
 
-// Что дописать на странице после того, как видео прикреплено. fill: { lines } | { title, desc }.
+const SEL = {
+  tt: '.public-DraftEditor-content',
+  ytTitle: '#title-textarea #textbox',
+  ytDesc: '#description-textarea #textbox',
+  ig: '[role=dialog] [contenteditable=true]',
+};
+const readText = (wc, sel) => wc.executeJavaScript(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); return e ? e.innerText : null; })()`);
+
+// Вписывает подпись и перечитывает её со страницы: на площадку должно уйти ровно то, что в программе.
+// Не совпало — стираем и вписываем ещё раз. Возвращает { ok, note }.
+async function fillCaption(platform, wc, fill) {
+  if (!fill) return { ok: false, note: '' };
+  const tries = async (sel, lines, opts) => {
+    const want = lines.join('\n');
+    for (let i = 0; i < 2; i++) {
+      if (!(await typeInto(wc, `document.querySelector(${JSON.stringify(sel)})`, lines, opts))) return false;
+      await sleep(300);
+      if (ClipCaption.same(await readText(wc, sel), want)) return true;
+    }
+    return false;
+  };
+  if (platform === 'tt') {
+    const ok = fill.lines && fill.lines.length ? await tries(SEL.tt, fill.lines, { escape: true }) : false;
+    return { ok, note: ok ? tr('подпись вставлена и проверена ✓') : tr('⚠ подпись на странице не совпала с программой — поправьте её в поле или нажмите «Вписать подпись ещё раз»') };
+  }
+  if (platform === 'yt') {
+    const t1 = fill.title ? await tries(SEL.ytTitle, [fill.title]) : false;
+    const t2 = t1 && fill.desc ? await tries(SEL.ytDesc, fill.desc.split('\n')) : false;
+    return { ok: t1 && t2, note: t1 && t2 ? tr('название и описание вставлены и проверены ✓') : tr('⚠ название/описание не совпали с программой — вставьте их кнопками слева') };
+  }
+  const ok = fill.text ? await tries(SEL.ig, [fill.text.replace(/\n+/g, ' ')]) : false;
+  return { ok, note: ok ? tr('подпись вставлена и проверена ✓') : tr('подпись вставьте сами (⌘V)') };
+}
+
+// Что дописать на странице после того, как видео прикреплено. fill: { lines } | { title, desc } | { text }.
 // Возвращает текст статуса для панели.
 async function autofill(platform, wc, fill, planIso) {
   const notes = [];
   let okAll = true;
   if (platform === 'tt') {
     // TikTok сам вписывает в описание имя файла — ждём его и только потом заменяем
-    const ed = '.public-DraftEditor-content';
     for (let t = 0; t < 40; t++) {
-      const txt = await wc.executeJavaScript(`(() => { const e = document.querySelector('${ed}'); return e ? e.innerText.trim() : null; })()`);
-      if (txt) break;
+      const txt = await readText(wc, SEL.tt);
+      if (txt && txt.trim()) break;
       await sleep(250);
     }
     await wc.executeJavaScript(`(() => { const b = [...document.querySelectorAll('button')].find((x) => /^(Зрозуміло|Понятно|Got it|OK)$/.test(x.innerText.trim())); if (b) b.click(); })()`);
-    const ok = fill && fill.lines && fill.lines.length ? await typeInto(wc, `document.querySelector('${ed}')`, fill.lines, { escape: true }) : false;
-    notes.push(ok ? tr('подпись вставлена ✓') : tr('подпись вставьте сами (⌘V)'));
-    okAll = okAll && ok;
+    const r = await fillCaption('tt', wc, fill);
+    notes.push(r.note);
+    okAll = okAll && r.ok;
     if (planIso) {
-      const d = new Date(planIso);
-      await wc.executeJavaScript(TIKTOK_FILL + '; true');
-      const r = await wc.executeJavaScript(`window.__aiclipperSchedule(${d.getFullYear()}, ${d.getMonth() + 1}, ${d.getDate()}, ${d.getHours()}, ${d.getMinutes()})`);
-      if (r && r.ok) notes.push(tr('время поставлено: {d} {t} ✓', { d: r.date, t: r.time }));
-      else {
-        okAll = false;
-        notes.push(r && r.error === 'day-disabled' ? tr('TikTok не даёт выбрать эту дату — поставьте время сами') : tr('время поставьте сами (кнопка «Пізніше/Запланировать»)'));
-      }
+      const r2 = await scheduleTikTok(wc, planIso);
+      notes.push(r2.note);
+      okAll = okAll && r2.ok;
     }
   } else if (platform === 'yt') {
     // окно загрузки YouTube Studio: поля «Название» и «Описание»
-    let ok1 = false;
-    for (let t = 0; t < 60 && !ok1; t++) {
-      ok1 = await wc.executeJavaScript(`!!document.querySelector('#title-textarea #textbox')`);
-      if (!ok1) await sleep(500);
+    let found = false;
+    for (let t = 0; t < 60 && !found; t++) {
+      found = await wc.executeJavaScript(`!!document.querySelector('${SEL.ytTitle}')`);
+      if (!found) await sleep(500);
     }
-    const t1 = ok1 && fill && fill.title ? await typeInto(wc, `document.querySelector('#title-textarea #textbox')`, [fill.title]) : false;
-    const t2 = t1 && fill.desc ? await typeInto(wc, `document.querySelector('#description-textarea #textbox')`, fill.desc.split('\n')) : false;
-    notes.push(t1 && t2 ? tr('название и описание вставлены ✓') : tr('название и описание вставьте кнопками слева'));
-    okAll = t1 && t2;
+    const r = found ? await fillCaption('yt', wc, fill) : { ok: false, note: tr('название и описание вставьте кнопками слева') };
+    notes.push(r.note);
+    okAll = r.ok;
     if (planIso) notes.push(tr('на шаге «Доступ» выберите «Запланировать» и время с панели'));
   } else if (platform === 'ig') {
     let found = false;
     for (let t = 0; t < 120 && !found; t++) {
-      found = await wc.executeJavaScript(`!!document.querySelector('[role=dialog] [contenteditable=true]')`);
+      found = await wc.executeJavaScript(`!!document.querySelector('${SEL.ig}')`);
       if (!found) await sleep(1000);
     }
-    const ok = found && fill && fill.text ? await typeInto(wc, `document.querySelector('[role=dialog] [contenteditable=true]')`, [fill.text.replace(/\n+/g, ' ')]) : false;
-    notes.push(ok ? tr('подпись вставлена ✓') : tr('подпись вставьте сами (⌘V)'));
-    okAll = ok;
+    const r = found ? await fillCaption('ig', wc, fill) : { ok: false, note: tr('подпись вставьте сами (⌘V)') };
+    notes.push(r.note);
+    okAll = r.ok;
   }
   if (wc.debugger.isAttached()) wc.debugger.detach();
   const tail = platform === 'tt' ? (planIso ? tr('проверьте и нажмите «Запланировать»') : tr('проверьте и нажмите «Опубликовать»')) : '';
   return { text: [tr('видео прикреплено ✓'), ...notes, tail].filter(Boolean).join(' · '), ok: okAll };
 }
 
+// У TikTok время выбирается с шагом 5 минут: округляем до ближайших 5 минут (с переходом через час и день).
+function snapPlan(iso) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (isNaN(d)) return null;
+  return new Date(Math.round(d.getTime() / 300000) * 300000);
+}
+
+// Ставит в форме TikTok «Запланировать» и время из плана. Можно вызывать повторно — время перепишется.
+async function scheduleTikTok(wc, planIso) {
+  const d = snapPlan(planIso);
+  if (!d) return { ok: false, note: '' };
+  const pad = (n) => String(n).padStart(2, '0');
+  const want = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if ((d - Date.now()) / 60000 < PAGES.tt.minMin) {
+    return { ok: false, note: tr('время {t} уже прошло или до него меньше {n} мин — TikTok его не примет, поставьте новое', { t: want, n: PAGES.tt.minMin }) };
+  }
+  if (wc.isDestroyed()) return { ok: false, note: '' };
+  await wc.executeJavaScript(TIKTOK_FILL + '; true');
+  const r = await wc.executeJavaScript(`window.__aiclipperSchedule(${d.getFullYear()}, ${d.getMonth() + 1}, ${d.getDate()}, ${d.getHours()}, ${d.getMinutes()})`);
+  if (r && r.ok) return { ok: true, note: tr('время поставлено: {d} {t} ✓', { d: r.date, t: r.time }) };
+  if (r && r.error === 'day-disabled') return { ok: false, note: tr('TikTok не даёт выбрать эту дату — поставьте время сами') };
+  if (r && (r.error === 'hour-disabled' || r.error === 'minute-disabled')) return { ok: false, note: tr('TikTok не даёт выбрать {t} в этот день — поставьте время сами', { t: want }) };
+  // не получилось: показываем, что сейчас стоит в форме, чтобы старое время не ушло незамеченным
+  const now = r && r.time ? ` (${tr('в форме сейчас {t}', { t: r.time })})` : '';
+  return { ok: false, note: tr('⚠ время {t} поставить не удалось — выберите его в форме сами', { t: want }) + now };
+}
+
+// Автоматическая постановка в TikTok (пакетная публикация по плану): ждём, пока видео догрузится,
+// ещё раз сверяем подпись и время с программой и только тогда нажимаем «Запланировать».
+// Если что-то не сходится — ничего не нажимаем и возвращаем причину.
+// AICLIPPER_DRYRUN=1 — всё то же самое, но без нажатия (для проверки).
+const DONE_TEXT = /^(Post now|Опублікувати зараз|Опубликовать сейчас|Schedule|Запланувати|Запланировать)$/i;
+let clicked = false; // для сообщения об ошибке: нажата ли уже кнопка публикации
+async function submitTikTok(wc, fill, planIso, setState) {
+  clicked = false;
+  const btnState = () =>
+    wc.executeJavaScript(`(() => {
+      const b = document.querySelector('[data-e2e=post_video_button]');
+      const st = document.querySelector('[data-e2e=upload_status_container]');
+      if (!b) return null;
+      const off = b.disabled || b.getAttribute('aria-disabled') === 'true' || /disabled|loading/i.test(b.className);
+      return { text: b.innerText.trim(), off, status: st ? st.innerText.replace(/\s+/g, ' ') : '' };
+    })()`);
+  // 1) видео должно догрузиться на сервер (кнопка становится активной, проценты исчезают)
+  let b = null;
+  for (let t = 0; t < 600; t++) {
+    if (wc.isDestroyed()) return { ok: false, note: tr('окно закрыто') };
+    b = await btnState();
+    if (b && !b.off && !/\d+(\.\d+)?\s*%/.test(b.status)) break;
+    if (t % 5 === 0) setState(tr('жду, пока TikTok догрузит видео…') + (b && b.status ? ' ' + b.status.slice(0, 60) : ''));
+    await sleep(1000);
+  }
+  if (!b || b.off) return { ok: false, note: tr('TikTok не дал нажать кнопку публикации (видео не догрузилось за 10 минут)') };
+  // 2) подпись на странице = подпись в программе
+  const want = (fill && fill.lines ? fill.lines : []).join('\n');
+  if (!want || !ClipCaption.same(await readText(wc, SEL.tt), want)) {
+    const r = await fillCaption('tt', wc, fill);
+    if (!r.ok) return { ok: false, note: tr('подпись на странице не совпала с программой — не публикую') };
+  }
+  // 3) время: ещё раз ставим и проверяем (если уже стоит — ничего не меняется)
+  if (planIso) {
+    const r = await scheduleTikTok(wc, planIso);
+    if (!r.ok) return { ok: false, note: r.note || tr('время поставить не удалось — не публикую') };
+  }
+  b = await btnState();
+  const isSchedule = /Запланувати|Запланировать|Schedule/i.test(b ? b.text : '');
+  // время стоит, а кнопка «Опубликовать» — значит, TikTok сбросил «Пізніше»; сразу не публикуем
+  if (planIso && !isSchedule) return { ok: false, note: tr('TikTok не включил «Запланировать» — не публикую сразу') };
+  if (process.env.AICLIPPER_DRYRUN) return { ok: true, dry: true, note: tr('проверка: всё готово, кнопку «{b}» не нажимаю', { b: b.text }) };
+  // 4) нажать и дождаться, что TikTok принял публикацию
+  await wc.executeJavaScript(TIKTOK_FILL + '; true');
+  clicked = true;
+  // с этого момента публикация могла уйти: ошибки дальше — «проверьте», а не «не получилось»,
+  // чтобы повторный запуск не выложил ролик второй раз
+  try {
+    await wc.executeJavaScript(`window.__aiclipperTap(document.querySelector('[data-e2e=post_video_button]'))`);
+  } catch {}
+  setState(tr('нажал «{b}», жду ответ TikTok…', { b: b.text }));
+  for (let t = 0; t < 120; t++) {
+    await sleep(1000);
+    if (wc.isDestroyed()) return { ok: false, unsure: true, note: tr('окно закрыли сразу после нажатия — проверьте в TikTok Studio') };
+    // TikTok после публикации уходит со страницы загрузки
+    if (/\/tiktokstudio\/(content|post)/.test(wc.getURL()) && !/upload/.test(wc.getURL())) return { ok: true, note: tr('TikTok принял ✓') };
+    let r = null;
+    try {
+      r = await wc.executeJavaScript(`(() => {
+      if (/\/tiktokstudio\/(content|post)/.test(location.pathname) && !/upload/.test(location.pathname)) return { done: 'url' };
+      // TikTok иногда переспрашивает (проверка контента ещё идёт) — подтверждаем ту же публикацию
+      const dlg = [...document.querySelectorAll('[role=dialog], .TUXModal, [class*=Modal]')].find((d) => d.offsetParent);
+      if (dlg) {
+        const btn = [...dlg.querySelectorAll('button')].find((x) => ${DONE_TEXT}.test(x.innerText.trim()));
+        if (btn) { btn.click(); return { clicked: btn.innerText.trim() }; }
+      }
+      const pb = document.querySelector('[data-e2e=post_video_button]');
+      if (!pb && !document.querySelector('[data-e2e=caption_container]')) return { done: 'form-gone' };
+      const txt = document.body.innerText;
+      if (/(запланован|заплановано|scheduled|опубліковано|опубликовано|being uploaded|завантажується)/i.test(txt) && !pb) return { done: 'text' };
+      return null;
+    })()`);
+    } catch {
+      continue; // страница как раз перезагружается — посмотрим через секунду
+    }
+    if (r && r.done) return { ok: true, note: tr('TikTok принял ✓') };
+    if (r && r.clicked) setState(tr('подтвердил «{b}»…', { b: r.clicked }));
+  }
+  return { ok: false, unsure: true, note: tr('TikTok не ответил за 2 минуты — проверьте в TikTok Studio') };
+}
+
 const LOCALES = { ru: 'ru-RU', uk: 'uk-UA', en: 'en-GB' };
 
 // Время по плану → подписи для панели и предупреждение, если площадка столько вперёд не планирует.
 function planInfo(platform, iso, now = new Date()) {
-  if (!iso) return null;
-  const d = new Date(iso);
-  if (isNaN(d)) return null;
+  const d = platform === 'tt' ? snapPlan(iso) : iso ? new Date(iso) : null;
+  if (!d || isNaN(d)) return null;
   const page = PAGES[platform];
   const loc = LOCALES[getLang()] || 'ru-RU';
   const date = d.toLocaleDateString(loc, { day: 'numeric', month: 'long', year: 'numeric' });
@@ -175,7 +317,9 @@ ipcMain.on('pubbar', (e, action, arg) => {
   if (!s) return;
   if (action === 'copy') clipboard.writeText(String(arg || ''));
   else if (action === 'reattach') s.reset();
+  else if (action === 'reschedule') s.reschedule();
   else if (action === 'posted') s.onEvent('posted');
+  else if (action === 'refill') s.refill();
 });
 
 // opts: { texts: [{ label, text }], plan: ISO | null, clipId, profile }; onEvent(type): 'attached' | 'posted' | 'closed'
@@ -185,16 +329,18 @@ function open(platform, file, opts = {}, onEvent = () => {}) {
   const texts = opts.texts || [];
   if (texts[0]) clipboard.writeText(texts[0].text);
   const prof = profiles.list().find((x) => x.id === profiles.valid(opts.profile));
-  const key = prof.id + ':' + platform;
+  // окно пакетной публикации со сбоем остаётся открытым — следующее его не закрывает
+  const key = prof.id + ':' + platform + (opts.auto ? ':auto:' + opts.clipId : '');
   const old = sessions[key];
   if (old && !old.win.isDestroyed()) old.win.close();
 
-  const plan = planInfo(platform, opts.plan);
-  const win = new BaseWindow({ width: 1240, height: 900, title: tr('Загрузка в {p}', { p: page.name }) + ' — ' + tr('профиль «{n}»', { n: prof.name }), backgroundColor: '#16161c' });
+  opts = { ...opts };
+  const win = new BaseWindow({ show: !opts.auto, width: 1240, height: 900, title: tr('Загрузка в {p}', { p: page.name }) + ' — ' + tr('профиль «{n}»', { n: prof.name }), backgroundColor: '#16161c' });
   const bar = new WebContentsView({
     webPreferences: { preload: path.join(__dirname, '..', 'publish-bar', 'preload.js'), sandbox: true, contextIsolation: true },
   });
-  const site = new WebContentsView({ webPreferences: { session: profiles.sessionFor(prof.id), sandbox: true, contextIsolation: true } });
+  const site = new WebContentsView({ webPreferences: { session: profiles.sessionFor(prof.id), sandbox: true, contextIsolation: true, backgroundThrottling: !opts.auto } });
+  if (opts.auto) win.showInactive(); // пакетная публикация: окно видно, но не отбирает фокус
   win.contentView.addChildView(bar);
   win.contentView.addChildView(site);
   const layout = () => {
@@ -210,14 +356,21 @@ function open(platform, file, opts = {}, onEvent = () => {}) {
   wc.setWindowOpenHandler(profiles.popupHandler(prof.id));
 
   const setState = (text, ok = false) => !bar.webContents.isDestroyed() && bar.webContents.send('pubbar-state', { text, ok });
-  bar.webContents.on('did-finish-load', () => {
+  // панель всегда показывает текущие подпись и время клипа (их можно поменять в программе, пока окно открыто)
+  const sendInit = () => {
+    if (bar.webContents.isDestroyed()) return;
+    const plan = planInfo(platform, opts.plan);
     bar.webContents.send('pubbar-init', {
       name: page.name + ' · ' + tr('профиль «{n}»', { n: prof.name }),
-      texts,
+      texts: opts.texts || [],
       plan,
+      canReschedule: platform === 'tt' && Boolean(plan),
       hint: hintFor(platform, Boolean(plan)),
-      labels: { copied: tr('Скопировано ✓'), reattach: tr('Прикрепить видео ещё раз'), posted: tr('Готово — отметить «выложено»') },
+      labels: { copied: tr('Скопировано ✓'), refill: tr('Вписать подпись ещё раз'), reattach: tr('Прикрепить видео ещё раз'), reschedule: tr('Поставить время ещё раз'), posted: tr('Готово — отметить «выложено»') },
     });
+  };
+  bar.webContents.on('did-finish-load', () => {
+    sendInit();
     setState(tr('ищу поле загрузки… (войдите в аккаунт, если просит)'));
   });
   bar.webContents.loadFile(path.join(__dirname, '..', 'publish-bar', 'bar.html'));
@@ -226,20 +379,93 @@ function open(platform, file, opts = {}, onEvent = () => {}) {
   // (а в Instagram — только после нажатия «Создать»), поэтому проверяем его периодически
   let done = false;
   let busy = false;
+  let scheduling = null;
+  let filling = null; // идёт первое заполнение формы (подпись + время)
+  let autoResult = null;
+  let refilling = null;
+  // подпись поменяли в программе — переписываем поле на странице целиком и сверяем
+  const refill = async () => {
+    if (!done || wc.isDestroyed() || opts.auto) return;
+    if (refilling) return (refilling.again = true);
+    const job = { again: false };
+    refilling = job;
+    await Promise.resolve(filling).catch(() => {});
+    do {
+      job.again = false;
+      setState(tr('подпись изменилась в программе — переписываю…'));
+      try {
+        const r = await fillCaption(platform, wc, opts.fill);
+        setState(r.note, r.ok);
+      } catch {
+        setState(tr('подпись изменилась — вставьте новую кнопкой слева'));
+      }
+    } while (job.again && !wc.isDestroyed());
+    if (!wc.isDestroyed() && wc.debugger.isAttached() && !scheduling) wc.debugger.detach();
+    refilling = null;
+  };
+  // только время (видео уже прикреплено): после смены времени в программе или по кнопке на панели
+  const reschedule = async () => {
+    if (platform !== 'tt' || !done || wc.isDestroyed()) return;
+    if (!opts.plan) return setState(tr('время убрано — в форме выберите «Сейчас» и нажмите «Опубликовать»'));
+    if (scheduling) {
+      // уже ставим — после этого поставим ещё раз, уже новое время
+      scheduling.again = true;
+      return scheduling.done;
+    }
+    const job = { again: false };
+    scheduling = job;
+    job.done = (async () => {
+      await Promise.resolve(filling).catch(() => {});
+      do {
+        job.again = false;
+        setState(tr('ставлю время…'));
+        try {
+          const r = await scheduleTikTok(wc, opts.plan);
+          setState(r.note + (r.ok ? ' · ' + tr('проверьте и нажмите «Запланировать»') : ''), r.ok);
+        } catch {
+          setState(tr('время поставьте сами (кнопка «Пізніше/Запланировать»)'));
+        }
+      } while (job.again && !wc.isDestroyed());
+      scheduling = null;
+    })();
+    return job.done;
+  };
   const tick = async () => {
     if (done || busy || wc.isDestroyed()) return;
     busy = true;
     try {
-      if (await attachFile(wc, file)) {
+      if (await attachFile(wc, sess.file)) {
         done = true;
         setState(tr('видео прикреплено ✓ · вписываю подпись…'), true);
         onEvent('attached');
+        const planAtStart = opts.plan;
+        filling = autofill(platform, wc, opts.fill, opts.plan);
         try {
-          const r = await autofill(platform, wc, opts.fill, opts.plan);
+          const r = await filling;
           setState(r.text, r.ok);
         } catch (e) {
           setState(tr('видео прикреплено ✓ · подпись и время поставьте сами'), true);
         }
+        filling = null;
+        if (opts.auto) {
+          // пакетная публикация: проверить всё ещё раз, нажать «Запланировать», закрыть окно
+          let res;
+          try {
+            res = platform === 'tt' ? await submitTikTok(wc, opts.fill, opts.plan, setState) : { ok: false, note: 'unsupported' };
+          } catch (e) {
+            res = { ok: false, unsure: clicked, note: (clicked ? tr('после нажатия: ') : '') + e.message };
+          }
+          setState(res.note, res.ok);
+          autoResult = res;
+          onEvent(res.ok ? 'auto-done' : 'auto-failed', res);
+          if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach();
+          // при ошибке окно остаётся открытым: видно, что пошло не так, можно доделать руками
+          if (res.ok) setTimeout(() => !win.isDestroyed() && win.close(), 1500);
+          busy = false;
+          return;
+        }
+        // время поменяли, пока заполнялась форма — ставим новое
+        if (platform === 'tt' && (opts.plan || null) !== (planAtStart || null)) reschedule();
         if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach();
       }
     } catch {
@@ -252,7 +478,26 @@ function open(platform, file, opts = {}, onEvent = () => {}) {
     win,
     bar,
     site,
+    file,
+    clipId: opts.clipId,
     onEvent,
+    reschedule,
+    refill,
+    // новые подпись/время/файл из программы
+    update: (patch) => {
+      patch = { ...patch };
+      const mine = patch.byPf && patch.byPf[platform];
+      delete patch.byPf;
+      const fillChanged = Boolean(mine) && JSON.stringify(mine.fill) !== JSON.stringify(opts.fill);
+      if (mine) Object.assign(patch, { texts: mine.texts, fill: mine.fill });
+      const planChanged = 'plan' in patch && (patch.plan || null) !== (opts.plan || null);
+      Object.assign(opts, patch);
+      if (patch.file) sess.file = patch.file;
+      if (mine && mine.texts[0]) clipboard.writeText(mine.texts[0].text);
+      sendInit();
+      if (fillChanged) refill();
+      if (planChanged) reschedule();
+    },
     reset: () => {
       done = false;
       setState(tr('ищу поле загрузки…'));
@@ -264,9 +509,9 @@ function open(platform, file, opts = {}, onEvent = () => {}) {
     clearInterval(timer);
     if (sessions[key] === sess) delete sessions[key];
     for (const v of [bar, site]) if (!v.webContents.isDestroyed()) v.webContents.close();
-    onEvent('closed');
+    onEvent('closed', autoResult);
   });
-  wc.loadURL(plan && page.planUrl ? page.planUrl : page.url);
+  wc.loadURL(opts.plan && page.planUrl ? page.planUrl : page.url);
   return true;
 }
 
@@ -275,4 +520,15 @@ function openInBrowser(platform, planned = false) {
   if (page) shell.openExternal(planned && page.planUrl ? page.planUrl : page.url);
 }
 
-module.exports = { open, openInBrowser, attachFile, planInfo, PAGES };
+// Клип поменяли в программе, пока окно загрузки открыто: обновляем панель и (в TikTok) время в форме.
+function update(clipId, patch) {
+  let n = 0;
+  for (const s of Object.values(sessions)) {
+    if (s.clipId !== clipId || s.win.isDestroyed()) continue;
+    s.update(patch || {});
+    n++;
+  }
+  return n;
+}
+
+module.exports = { open, update, openInBrowser, attachFile, planInfo, snapPlan, PAGES };

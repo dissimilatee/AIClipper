@@ -311,3 +311,6 @@ input[type=date], input[type=datetime-local] { color-scheme: dark; }
 .stats-top label { display: flex; align-items: center; gap: 6px; margin: 0; }
 .stats-top select { width: auto; padding: 4px 8px; font-size: 13px; }
 .st-nocover { width: 36px; height: 48px; border-radius: 4px; background: var(--panel2); border: 1px solid var(--line); }
+.plan-run { margin: 10px 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); }
+.plan-run .report-wrap { max-height: 220px; margin-top: 8px; }
+.plan-run td.warn, .plan-run tr.warn td { color: var(--warn, #e8a33d); }

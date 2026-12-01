@@ -48,9 +48,12 @@ function toast(msg, kind = '', action) {
 function show(screen) {
   $$('.screen').forEach((s) => s.classList.toggle('active', s.id === 'screen-' + screen));
   if (screen !== 'editor') video.pause();
+  else kickFrame();
 }
 let saveTimer = null;
+let pendingSave = null; // { p, extra } — правки, ещё не записанные на диск
 let changeVersion = 0; // растёт при любой правке — превью перерисовывается только при изменениях
+let frameReq = 0; // запрошен ли кадр превью (см. kickFrame)
 
 // ---------- отмена / повтор ----------
 // Снимки клипов и стиля; правки, сделанные подряд за полсекунды, — один шаг отмены.
@@ -122,6 +125,7 @@ $('#btn-redo').onclick = redo;
 
 function scheduleSave(extra = {}) {
   changeVersion++;
+  kickFrame();
   if (!undoStack.restoring && state.project) {
     clearTimeout(undoStack.timer);
     undoStack.timer = setTimeout(commitHistory, 500);
@@ -129,10 +133,21 @@ function scheduleSave(extra = {}) {
   clearTimeout(saveTimer);
   const p = state.project;
   if (!p) return;
-  saveTimer = setTimeout(() => {
-    api.saveProject(p.dir, { clips: p.clips, style: p.style, ...extra }).catch((e) => toast(e.message, 'err'));
-  }, 400);
+  pendingSave = { p, extra: { ...(pendingSave && pendingSave.p === p ? pendingSave.extra : {}), ...extra } };
+  saveTimer = setTimeout(() => flushSave().catch((e) => toast(e.message, 'err')), 400);
+  pushTextsSoon();
 }
+// Сохранить прямо сейчас (перед загрузкой на площадки и при закрытии окна), не дожидаясь паузы в правках
+function flushSave() {
+  clearTimeout(saveTimer);
+  const job = pendingSave;
+  pendingSave = null;
+  if (!job) return Promise.resolve();
+  return api.saveProject(job.p.dir, { clips: job.p.clips, style: job.p.style, ...job.extra });
+}
+window.addEventListener('beforeunload', () => {
+  flushSave().catch(() => {});
+});
 const curClip = () => state.project?.clips.find((c) => c.id === state.clipId) || null;
 const style = () => state.project.style;
 
@@ -373,6 +388,31 @@ async function openProject(dir) {
 // ---------- редактор ----------
 
 const video = $('#video');
+// «Игра снизу»: фоновое видео с геймплеем (без звука), идёт синхронно с клипом
+const fillerVideo = document.createElement('video');
+fillerVideo.muted = true;
+fillerVideo.loop = true;
+fillerVideo.preload = 'auto';
+function loadFiller() {
+  const fp = state.settings?.fillerPath || '';
+  if (fillerVideo.dataset.src === fp) return;
+  fillerVideo.dataset.src = fp;
+  if (fp) fillerVideo.src = api.fileUrl(fp);
+  else fillerVideo.removeAttribute('src');
+}
+// держим фоновое видео на том же месте, что и экспорт: смещение клипа + время от начала клипа
+function syncFiller(c, outT) {
+  const d = fillerVideo.duration;
+  if (!Number.isFinite(d) || d <= 0) return;
+  const want = (ClipLayout.fillerOffset(c, d, getTimeline(c).duration) + Math.max(0, outT)) % d;
+  if (video.paused) {
+    if (!fillerVideo.paused) fillerVideo.pause();
+    if (Math.abs(fillerVideo.currentTime - want) > 0.04) fillerVideo.currentTime = want;
+  } else {
+    if (fillerVideo.paused) fillerVideo.play().catch(() => {});
+    if (Math.abs(fillerVideo.currentTime - want) > 0.3) fillerVideo.currentTime = want;
+  }
+}
 const canvas = $('#preview');
 const ctx = canvas.getContext('2d');
 let groupsCache = { key: '', groups: [] };
@@ -384,6 +424,7 @@ function openEditor(p) {
   state.clipId = p.clips[0]?.id || null;
   $('#ed-name').textContent = p.name;
   video.src = api.fileUrl(p.sourcePath);
+  loadFiller();
   show('editor');
   renderClipList();
   bindStyleForm();
@@ -456,7 +497,7 @@ const thumbCache = new Map(); // key → ImageBitmap
 const thumbQueue = [];
 let thumbBusy = false;
 let hoverThumb = null;
-const thumbKey = (c) => `${c.id}|${c.start}|${c.mode}|${c.cropX}|${c.cropY}|${c.zoom}|${c.splitSwap}|${JSON.stringify(c.split || '')}|${JSON.stringify(c.stream || '')}`;
+const thumbKey = (c) => `${c.id}|${c.start}|${c.mode}|${c.cropX}|${c.cropY}|${c.zoom}|${c.splitSwap}|${JSON.stringify(c.split || '')}|${JSON.stringify(c.stream || '')}|${c.filler ? c.fillerShare ?? 0.5 : ''}`;
 
 function paintThumb(row, c) {
   const cv = $('.c-thumb', row);
@@ -579,6 +620,14 @@ function fillClipForm() {
   $('#f-zoom').closest('label').classList.toggle('hidden', c.mode === 'split' || c.mode === 'stream');
   $('#f-swap').classList.toggle('hidden', c.mode !== 'split');
   $('#f-stream').classList.toggle('hidden', c.mode !== 'stream');
+  const fillerOk = ['track', 'crop', 'blur'].includes(c.mode);
+  $('#f-filler-box').classList.toggle('hidden', !fillerOk);
+  $('#f-filler').checked = Boolean(c.filler);
+  $('#f-filler-opts').classList.toggle('hidden', !c.filler);
+  $('#f-fillershare').value = Number.isFinite(c.fillerShare) ? c.fillerShare : 0.5;
+  const fp = state.settings?.fillerPath || '';
+  $('#f-filler-name').textContent = fp ? fp.split('/').pop() : tr('видео не выбрано');
+  $('#f-filler-pick').textContent = fp ? tr('Заменить видео игры…') : tr('Выбрать видео игры…');
   if (c.mode === 'stream') {
     const sv = { ...ClipLayout.STREAM_DEFAULTS, ...(c.stream || {}) };
     $('#f-camshare').value = sv.camShare;
@@ -591,7 +640,8 @@ function fillClipForm() {
   $('#f-cropy').value = c.cropY ?? 0.5;
   $('#f-zoom').value = c.zoom ?? 1;
   $('#f-caption').value = c.caption || '';
-  $('#f-tags').value = (c.hashtags || []).map((h) => '#' + h).join(' ');
+  if (document.activeElement !== $('#f-tags')) $('#f-tags').value = ClipCaption.cleanTags(c.hashtags || []).map((h) => '#' + h).join(' ');
+  tagsNote(c);
   const sc = c.scores;
   $('#f-reason').innerHTML = [
     c.about ? `<b>${esc(tr('О чём:'))}</b> ${esc(c.about)}` : '',
@@ -607,7 +657,7 @@ function updateClip(patch, { list = false, form = false } = {}) {
   const c = curClip();
   if (!c) return;
   Object.assign(c, patch);
-  if (['start', 'end', 'title', 'mode', 'cropX', 'cropY', 'zoom', 'showTitle', 'stream', 'splitSwap', 'capY', 'titleY'].some((k) => k in patch)) {
+  if (['start', 'end', 'title', 'mode', 'cropX', 'cropY', 'zoom', 'showTitle', 'stream', 'splitSwap', 'capY', 'titleY', 'filler', 'fillerShare'].some((k) => k in patch)) {
     c.exportedPath = null; // клип изменён — старый экспорт уже не соответствует
   }
   if (list) renderClipList();
@@ -693,6 +743,7 @@ $$('.ai-row button').forEach((b) => (b.onclick = async () => {
   b.classList.add('busy');
   try {
     clearTimeout(saveTimer);
+    pendingSave = null;
     await api.saveProject(state.project.dir, { clips: state.project.clips, style: state.project.style });
     const r = await api.clipAction(state.project.dir, c, action);
     if (action === 'titles') {
@@ -746,6 +797,59 @@ $('#f-cam-find').onclick = () => {
   reframe(c).then(() => toast(c.stream.camFound ? tr('Вебка найдена') : tr('Лицо не найдено — поставьте вебку вручную'), c.stream.camFound ? 'ok' : 'err'));
 };
 
+// ---------- «Игра снизу» ----------
+async function pickFiller() {
+  const fp = await api.openVideoDialog();
+  if (!fp) return false;
+  state.settings = await api.setSettings({ fillerPath: fp });
+  loadFiller();
+  // все экспорты с игрой устарели — в них другое видео
+  for (const x of state.project?.clips || []) if (x.filler) x.exportedPath = null;
+  changeVersion++;
+  kickFrame();
+  scheduleSave();
+  return true;
+}
+// окно подкаста меняет пропорции — слежение за лицом нужно пересчитать
+const refitFiller = (c) => { if (c.mode === 'track') scheduleReframe(c, 0); };
+$('#f-filler').onchange = async (e) => {
+  const on = e.target.checked;
+  if (on && !state.settings?.fillerPath && !(await pickFiller())) {
+    e.target.checked = false;
+    return;
+  }
+  updateClip({ filler: on }, { form: true });
+  refitFiller(curClip());
+};
+$('#f-filler-pick').onclick = async () => { if (await pickFiller()) fillClipForm(); };
+$('#f-fillershare').oninput = (e) => updateClip({ fillerShare: Number(e.target.value) });
+$('#f-fillershare').onchange = () => refitFiller(curClip());
+$('#f-filler-all').onclick = () => {
+  const c = curClip();
+  let n = 0;
+  for (const x of state.project.clips) {
+    if (!['track', 'crop', 'blur'].includes(x.mode)) continue;
+    const changed = !x.filler || x.fillerShare !== c.fillerShare;
+    x.filler = true;
+    x.fillerShare = c.fillerShare;
+    if (changed && x !== c) {
+      x.exportedPath = null;
+      refitClip(x);
+    }
+    n++;
+  }
+  changeVersion++;
+  kickFrame();
+  scheduleSave();
+  renderClipList();
+  toast(tr('«Игра снизу» включена в клипах: {n}', { n }), 'ok');
+};
+// пересчёт слежения для клипа, который сейчас не открыт (лица уже проанализированы)
+function refitClip(x) {
+  const p = state.project;
+  if (x.mode === 'track' && p.faces) ClipTracking.applyToClip(x, p.faces, p.width, p.height, p.camBoxes);
+}
+
 // ---------- положение субтитров и заголовка ----------
 $('#f-pos-all').onclick = () => {
   const c = curClip();
@@ -773,7 +877,23 @@ $('#f-caption').oninput = (e) => updateClip({ caption: e.target.value });
 $('#f-cut').onchange = (e) => { updateClip({ cutPauses: e.target.checked }, { form: true, list: true }); renderTranscript(); };
 $('#f-fillers').onchange = (e) => { updateClip({ cutFillers: e.target.checked }, { form: true, list: true }); renderTranscript(); };
 $$('#f-cutlevel button').forEach((b) => (b.onclick = () => { updateClip({ cutLevel: b.dataset.v }, { form: true, list: true }); renderTranscript(); }));
-$('#f-tags').oninput = (e) => updateClip({ hashtags: e.target.value.split(/[\s,]+/).map((h) => h.replace(/^#/, '')).filter(Boolean) });
+// Хэштеги: в клип сразу идёт очищенный список — что стёрли в поле, того нет и в подписи
+function tagsNote(c) {
+  const all = ClipCaption.cleanTags(c.hashtags || []);
+  const note = $('#f-tags-note');
+  const extra = all.length - ClipCaption.MAX_TAGS;
+  note.textContent = extra > 0 ? tr('В подпись пойдут первые {n}: {t} (лишние: {x})', { n: ClipCaption.MAX_TAGS, t: all.slice(0, ClipCaption.MAX_TAGS).map((h) => '#' + h).join(' '), x: all.slice(ClipCaption.MAX_TAGS).map((h) => '#' + h).join(' ') }) : '';
+  note.classList.toggle('hidden', extra <= 0);
+}
+$('#f-tags').oninput = (e) => {
+  updateClip({ hashtags: ClipCaption.cleanTags(e.target.value) });
+  tagsNote(curClip());
+};
+$('#f-tags').onchange = (e) => {
+  const c = curClip();
+  if (!c) return;
+  e.target.value = (c.hashtags || []).map((h) => '#' + h).join(' ');
+};
 $('#btn-delete-clip').onclick = () => {
   const p = state.project;
   const i = p.clips.findIndex((c) => c.id === state.clipId);
@@ -979,6 +1099,7 @@ $('#transcript').addEventListener('dblclick', (e) => {
       w.t = v;
       state.wordsVersion = (state.wordsVersion || 0) + 1;
       changeVersion++;
+      kickFrame();
       api.saveProject(state.project.dir, { words: state.project.words }).catch((er) => toast(er.message, 'err'));
     } else sp.textContent = w.t;
   };
@@ -1156,6 +1277,8 @@ function hitTest(pt) {
   const st = style();
   if (c.showTitle !== false && inBox(overlayBoxes.title, pt)) return 'title';
   if (st.subtitles && inBox(overlayBoxes.caption, pt)) return 'caption';
+  // в полосе «Игры снизу» двигать нечего
+  if (ClipTracking.hasFiller(c) && pt.y / canvas.height >= ClipTracking.podHeight(c) / ClipLayout.OUT_H) return null;
   if (c.mode === 'crop' || c.mode === 'blur') return 'pan';
   if (c.mode === 'stream') return 'pan';
   return null;
@@ -1203,7 +1326,7 @@ canvas.addEventListener('pointermove', (e) => {
   if (drag.kind === 'caption') updateClip({ capY: +Math.max(0.08, Math.min(0.94, drag.capY + dy / ClipLayout.OUT_H)).toFixed(4) });
   else if (drag.kind === 'title') updateClip({ titleY: +Math.max(0.05, Math.min(0.94, drag.titleY + dy / ClipLayout.OUT_H)).toFixed(4) });
   else if (c.mode === 'crop') {
-    const L = ClipLayout.cropRect(p.width, p.height, c.zoom || 1, 0.5, 0.5);
+    const L = ClipLayout.cropRect(p.width, p.height, c.zoom || 1, 0.5, 0.5, ClipTracking.podAspect(c));
     const kSrc = L.sw / ClipLayout.OUT_W; // пикселей исходника на пиксель кадра
     updateClip({
       cropX: p.width > L.sw ? cl(drag.clip.cropX - (dx * kSrc) / (p.width - L.sw)) : 0.5,
@@ -1212,7 +1335,7 @@ canvas.addEventListener('pointermove', (e) => {
   } else if (c.mode === 'blur') {
     const L = ClipLayout.compute(p.width, p.height, { ...c, cropX: 0.5, cropY: 0.5 }, 0);
     const fx = ClipLayout.OUT_W - L.fw;
-    const fy = ClipLayout.OUT_H - L.fh;
+    const fy = L.podH - L.fh;
     updateClip({ cropX: fx ? cl(drag.clip.cropX + dx / fx) : 0.5, cropY: fy ? cl(drag.clip.cropY + dy / fy) : 0.5 });
   } else if (c.mode === 'stream') {
     const s0 = drag.clip.stream;
@@ -1232,6 +1355,7 @@ const endDrag = () => {
   drag = null;
   canvas.classList.remove('dragging');
   changeVersion++;
+  kickFrame();
   fillClipForm();
 };
 canvas.addEventListener('pointerup', endDrag);
@@ -1253,9 +1377,15 @@ canvas.addEventListener('wheel', (e) => {
   canvas._wheelT = setTimeout(fillClipForm, 150);
 }, { passive: false });
 
+// Превью рисуется только когда нужно: идёт видео, что-то тянут мышью или что-то поменялось.
+// Раньше цикл крутился 60 раз в секунду всегда, даже на главном экране и на паузе, и грел процессор.
+function kickFrame() {
+  if (!frameReq) frameReq = requestAnimationFrame(frame);
+}
 function frame() {
-  requestAnimationFrame(frame);
+  frameReq = 0;
   if (!$('#screen-editor').classList.contains('active') || !state.project) return;
+  if (!video.paused || drag) kickFrame();
   const c = curClip();
   const p = state.project;
   const W = canvas.width;
@@ -1266,7 +1396,9 @@ function frame() {
     return;
   }
   // перерисовываем, только если что-то изменилось (экономит процессор, в том числе во время экспорта)
-  const drawKey = `${video.currentTime}|${video.paused}|${video.readyState}|${changeVersion}|${W}x${H}|${c.id}`;
+  const withFiller = ClipTracking.hasFiller(c);
+  const drawKey = `${video.currentTime}|${video.paused}|${video.readyState}|${changeVersion}|${W}x${H}|${c.id}` +
+    (withFiller ? `|${fillerVideo.currentTime}|${fillerVideo.readyState}` : '');
   if (drawKey === lastDrawKey) return;
   lastDrawKey = drawKey;
   const tl = getTimeline(c);
@@ -1281,10 +1413,12 @@ function frame() {
   const srcT = video.currentTime - c.start;
   // кадр ещё не готов (перемотка) — оставляем прежний, иначе текст наложится на старую картинку
   if (video.readyState < 2) { lastDrawKey = ''; return; }
-  R.drawVideo(ctx, W, H, video, p, c, srcT);
+  const t = tl.toOut(video.currentTime, true);
+  if (withFiller) syncFiller(c, t);
+  else if (!fillerVideo.paused) fillerVideo.pause();
+  R.drawVideo(ctx, W, H, video, p, c, srcT, withFiller ? fillerVideo : null);
   const groups = getGroups(c);
   const st = style();
-  const t = tl.toOut(video.currentTime, true);
   overlayBoxes = { title: null, caption: null };
   if (srcT >= 0 && srcT <= c.end - c.start) {
     const ov = R.stateAt(groups, c, st, t, tl.duration);
@@ -1315,7 +1449,14 @@ function frame() {
   drawTimeline();
   highlightTranscript();
 }
-requestAnimationFrame(frame);
+kickFrame();
+for (const v of [video, fillerVideo]) for (const ev of ['play', 'pause', 'seeking', 'seeked', 'loadeddata', 'canplay', 'timeupdate', 'ratechange']) v.addEventListener(ev, kickFrame);
+for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'wheel']) canvas.addEventListener(ev, kickFrame, { passive: true });
+window.addEventListener('resize', kickFrame);
+// подстраховка на случай правки, о которой превью не узнало: дешёвая проверка дважды в секунду
+setInterval(() => {
+  if (!document.hidden && $('#screen-editor').classList.contains('active')) kickFrame();
+}, 500);
 
 let lastCur = null;
 function highlightTranscript() {
@@ -1362,6 +1503,7 @@ document.addEventListener('keydown', (e) => {
 
 $('#btn-back').onclick = () => {
   clearTimeout(saveTimer);
+  pendingSave = null;
   const p = state.project;
   if (p) api.saveProject(p.dir, { clips: p.clips, style: p.style });
   video.pause();
@@ -1392,7 +1534,10 @@ function facesInFrame(c) {
       if (f[3] < 0.05) continue;
       const fx = f[0] * p.width, fy = f[1] * p.height, fw = f[2] * p.width, fh = f[3] * p.height;
       let r = null;
-      if (L.mode === 'crop') r = [(fx - L.sx) / L.sw, (fy - L.sy) / L.sh, fw / L.sw, fh / L.sh];
+      if (L.mode === 'crop') {
+        const ph = L.podH / ClipLayout.OUT_H; // с «Игрой снизу» подкаст занимает только верх кадра
+        r = [(fx - L.sx) / L.sw, ((fy - L.sy) / L.sh) * ph, fw / L.sw, (fh / L.sh) * ph];
+      }
       else if (L.mode === 'stream') {
         const cm = L.cam;
         const y0 = L.camY0 / ClipLayout.OUT_H, hh = L.ch / ClipLayout.OUT_H;
@@ -1512,22 +1657,39 @@ async function exportClips(clips) {
     paint();
   });
   try {
+    // Конвейер: пока ffmpeg кодирует клип, программа уже рисует субтитры следующего (1–5 с на клип).
+    // Если следующий клип успели поправить, его субтитры рисуются заново — в файл всегда идёт текущее.
+    const overlaySig = (c) =>
+      JSON.stringify([{ ...c, exportedPath: 0, posted: 0, plan: 0, targets: 0, selected: 0, ttId: 0 }, p.style, (p.words || []).filter((w) => w.s < c.end + 1 && w.e > c.start - 1)]);
+    const prepare = async (id) => {
+      const c = id && p.clips.find((x) => x.id === id);
+      if (!c) return null;
+      const fix = await captionsOffFace(c);
+      if (fix) groupsCache.key = '';
+      const sig = overlaySig(c);
+      return { id, fix, sig, frames: await R.renderOverlayFrames(c, p.words, p.style, p) };
+    };
+    let prep = prepare(ids[0]).catch(() => null);
     for (curIdx = 0; curIdx < ids.length; curIdx++) {
       if (exportQueue.cancelled) break;
       // клип берём заново по id: его могли поправить (или отменить правку), пока шёл экспорт
       const c = p.clips.find((x) => x.id === ids[curIdx]);
-      if (!c) continue;
+      let ready = await prep;
+      if (!c) {
+        prep = prepare(ids[curIdx + 1]).catch(() => null);
+        continue;
+      }
       curPct = 0;
       $('#eb-title').textContent = c.title || tr('Без названия');
       paint();
-      const fixed = [];
-      const fix = await captionsOffFace(c);
-      if (fix) {
-        fixed.push(fix);
-        groupsCache.key = '';
+      if (!ready || ready.id !== c.id || ready.sig !== overlaySig(c)) {
+        const again = await prepare(c.id);
+        ready = { ...again, fix: again.fix || (ready && ready.id === c.id ? ready.fix : null) };
       }
-      const frames = await R.renderOverlayFrames(c, p.words, p.style, p);
+      const fixed = ready.fix ? [ready.fix] : [];
+      const frames = ready.frames;
       if (exportQueue.cancelled) break;
+      prep = prepare(ids[curIdx + 1]).catch(() => null);
       const res = await api.exportClip({ dir: p.dir, clip: c, index: p.clips.indexOf(c), frames, key: 'export:' + p.dir, style: p.style });
       const out = res.path;
       const cur = p.clips.find((x) => x.id === ids[curIdx]);
@@ -1597,6 +1759,7 @@ $('#ai-run').onclick = async () => {
   $('#ai-run').disabled = true;
   $('#ai-status').textContent = tr('ИИ читает транскрипт… обычно это занимает 30–90 секунд.');
   clearTimeout(saveTimer);
+  pendingSave = null;
   try {
     await api.saveProject(p.dir, { clips: p.clips, style: p.style });
     const minD = Number($('#ai-min').value);
@@ -1781,6 +1944,7 @@ $('#set-save').onclick = async () => {
       // язык сменился: сохраняем открытый проект и перезагружаем окно на новом языке
       if (state.project) {
         clearTimeout(saveTimer);
+        pendingSave = null;
         await api.saveProject(state.project.dir, { clips: state.project.clips, style: state.project.style });
         sessionStorage.setItem('reopen', state.project.dir);
       }
@@ -1797,6 +1961,7 @@ $('#set-save').onclick = async () => {
 // ---------- подсказки «?» ----------
 const HELP = {
   framing: 'Как вертикальный кадр 9:16 получается из горизонтального видео. «Слежение» — окно само едет за лицом. «Два спикера» — двое собеседников один над другим. «Вручную» — неподвижное окно. «Размытый фон» — всё видео целиком, сверху и снизу размытая копия. «Стрим» — вебка на одной полосе, игра на другой; обе можно двигать мышью на превью.',
+  filler: 'Для подкастов и разговорных видео: подкаст сверху, снизу без звука идёт геймплей (паркур, раннер и т. п.) — так зритель дольше смотрит. Видео выбирается один раз и используется во всех клипах, каждый клип начинается с нового места.',
   overlaypos: 'Потяните субтитры или заголовок мышью на превью — положение запомнится для этого клипа. Если субтитров сейчас не видно, на паузе показывается ближайшая фраза.',
   pacing: 'Паузы длиннее заданной и слова-паразиты вырезаются, получаются быстрые склейки. «Мягко» оставляет естественные паузы, «Сильно» — максимально плотный темп. Слова и паузы не теряются из исходника — это только монтаж.',
   keywords: 'ИИ отмечает в каждом клипе слова со смыслом: цифры, имена, эмоции. В субтитрах они выделяются цветом, а эмодзи всплывает, когда звучит слово.',
@@ -1919,27 +2084,17 @@ api.onUpdate(({ version, notes, url, download }) => {
 });
 
 // ---------- помощник публикации ----------
-// Подпись по правилам: хук / @ник / 3–5 хэштегов / текст кампании.
-function publishText(c, kind) {
+// Подпись по правилам: хук / описание / @ник / 3–5 хэштегов / текст кампании (src/shared/caption.js).
+// Всегда собирается из того, что сейчас в клипе и в стиле проекта — без копий и кэшей.
+const captionOpts = () => {
   const st = style();
-  const tags = (c.hashtags || []).slice(0, 5).map((h) => '#' + String(h).replace(/^#/, ''));
-  const nick = R.handleText(st.handle) || '';
-  const campaign = (st.campaign || '').trim();
-  const hook = String(c.title || '').toLocaleUpperCase();
-  if (kind === 'title') return hook.slice(0, 100);
-  if (kind === 'desc') return [nick, campaign, [...new Set([...tags, '#shorts'])].join(' ')].filter(Boolean).join('\n\n');
-  return [hook, nick, tags.join(' '), campaign].filter(Boolean).join('\n');
-}
-// Что программа сама впишет на странице площадки. TikTok: хэштеги в последней строке
-// (после них не нужен Enter, который выбрал бы подсказку).
+  return { nick: R.handleText(st.handle) || '', campaign: st.campaign || '' };
+};
+const publishText = (c, kind) => ClipCaption.build(c, captionOpts(), kind);
+// Что программа сама впишет на странице площадки
 function publishFill(c, pf) {
-  const st = style();
-  const tags = (c.hashtags || []).slice(0, 5).map((h) => '#' + String(h).replace(/^#/, ''));
-  const hook = String(c.title || '').toLocaleUpperCase();
-  const nick = R.handleText(st.handle) || '';
-  const campaign = (st.campaign || '').trim();
   if (pf === 'yt') return { title: publishText(c, 'title'), desc: publishText(c, 'desc') };
-  if (pf === 'tt') return { lines: [hook, nick, campaign, tags.join(' ')].filter(Boolean) };
+  if (pf === 'tt') return { lines: publishText(c, 'lines') };
   return { text: publishText(c, 'text') };
 }
 // Что показать на панели окна загрузки: кнопки копирования (первая уже в буфере)
@@ -1947,6 +2102,29 @@ function publishTexts(c, pf) {
   if (pf === 'yt') return [{ label: tr('Заголовок'), text: publishText(c, 'title') }, { label: tr('Описание'), text: publishText(c, 'desc') }];
   return [{ label: tr('Подпись'), text: publishText(c, 'text') }];
 }
+// Подпись поменяли (хук, описание, хэштеги, ник, кампания), пока окно загрузки открыто:
+// окно получает новый текст и переписывает поле на странице целиком (старые хэштеги не остаются)
+const openedText = new Map(); // clipId → подпись, с которой окно открыто/обновлено последний раз
+let pushTextsTimer = null;
+function pushTextsSoon() {
+  clearTimeout(pushTextsTimer);
+  pushTextsTimer = setTimeout(pushTexts, 700);
+}
+function pushTexts() {
+  if (!state.project || !openedText.size) return;
+  for (const c of state.project.clips) {
+    if (!openedText.has(c.id)) continue;
+    const sig = textSig(c);
+    if (openedText.get(c.id) === sig) continue;
+    openedText.set(c.id, sig);
+    api.publishUpdate(c.id, { byPf: JSON.parse(sig) }).catch(() => {});
+  }
+}
+const textSig = (c) => {
+  const byPf = {};
+  for (const pf of PLATFORMS) byPf[pf] = { texts: publishTexts(c, pf), fill: publishFill(c, pf) };
+  return JSON.stringify(byPf);
+};
 
 // ---------- план публикаций ----------
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -2011,7 +2189,7 @@ function renderPlanTable() {
           return `<tr data-id="${c.id}" class="${planPick.has(c.id) ? 'pick' : ''}"><td><input type="checkbox" class="pl-sel" ${planPick.has(c.id) ? 'checked' : ''}></td>
           <td class="pl-hook">${esc(c.title || tr('Без названия'))}</td><td>${c.score ? (c.score / 10).toFixed(1) : ''}</td>
           ${PLATFORMS.map((k) => `<td class="pl-pf"><input type="checkbox" data-pf="${k}" ${t[k] ? 'checked' : ''}${c.posted && c.posted[k] ? ' disabled' : ''}></td>`).join('')}
-          <td><span class="row gap"><input type="datetime-local" class="pl-when" value="${c.plan || ''}"><button class="ghost tiny pl-now" title="${esc(tr('Убрать время — публикация сразу'))}">×</button></span></td>
+          <td><span class="row gap"><input type="datetime-local" class="pl-when" step="300" value="${c.plan || ''}"><button class="ghost tiny pl-now" title="${esc(tr('Убрать время — публикация сразу'))}">×</button></span></td>
           <td class="${note && c.plan && planWarn(c.plan, c) ? 'warn' : 'muted'} small">${esc(note)}</td></tr>`;
         })
         .join('')
@@ -2049,10 +2227,24 @@ function renderPlanTable() {
         planChanged();
       };
     }
-    $('.pl-when', r).onchange = (e) => {
-      c.plan = e.target.value || null;
-      planChanged();
+    // пока время в строке редактируют, таблицу не перерисовываем (иначе строка уезжает при сортировке
+    // и фокус теряется посреди ввода — часы менялись, а минуты нет); перерисовка — когда поле отпустили
+    const when = $('.pl-when', r);
+    when.oninput = when.onchange = () => {
+      const v = when.value || null;
+      if ((c.plan || null) === v) return;
+      c.plan = v;
+      scheduleSave();
+      pushPlans();
+      renderClipList();
+      if (curClip() === c) fillPublish(c);
+      const note = $('td:last-child', r);
+      if (note) note.textContent = [c.plan ? planWarn(c.plan, c) : '', c.exportedPath ? '' : tr('не экспортирован')].filter(Boolean).join('; ');
     };
+    when.onblur = () => setTimeout(() => {
+      const a = document.activeElement;
+      if (!$('#modal-plan').classList.contains('hidden') && !(a && a.classList.contains('pl-when'))) renderPlanTable();
+    }, 0);
     $('.pl-now', r).onclick = () => {
       c.plan = null;
       planChanged();
@@ -2065,9 +2257,27 @@ function renderPlanTable() {
   const n = planPick.size;
   $('#plan-make').textContent = n ? tr('Распределить выбранные ({n})', { n }) : tr('Распределить выбранные');
   $('#plan-clear').textContent = n ? tr('Убрать время у выбранных ({n})', { n }) : tr('Убрать время у выбранных');
+  const nt = state.project.clips.filter((c) => planPick.has(c.id) && targetsOf(c).tt).length;
+  $('#plan-auto').textContent = nt ? tr('🚀 Выложить по плану в TikTok ({n})', { n: nt }) : tr('🚀 Выложить по плану в TikTok');
+  renderAutoRun();
+}
+// Время клипа поменялось: открытые окна загрузки этого клипа сразу получают новое время
+// (раньше TikTok оставался со старым временем, пока окно не открыть заново).
+// openedPlan: clipId → время, с которым окно загрузки открыто/обновлено последний раз.
+const openedPlan = new Map();
+function pushPlans() {
+  if (!state.project) return;
+  for (const c of state.project.clips) {
+    if (!openedPlan.has(c.id)) continue;
+    const plan = c.plan || null;
+    if (openedPlan.get(c.id) === plan) continue;
+    openedPlan.set(c.id, plan);
+    api.publishUpdate(c.id, { plan }).catch(() => {});
+  }
 }
 function planChanged() {
   scheduleSave();
+  pushPlans();
   renderClipList();
   if (curClip()) fillPublish(curClip());
   renderPlanTable();
@@ -2077,9 +2287,12 @@ function openPlan() {
   const t = new Date(Date.now() + 86400000);
   $('#plan-start').value = `${t.getFullYear()}-${pad2(t.getMonth() + 1)}-${pad2(t.getDate())}`;
   $('#plan-times').value = (state.settings && state.settings.planTimes) || '12:00, 16:00, 20:00';
-  // по умолчанию отмечены готовые и ещё не выложенные клипы без времени; снять/поставить можно руками
+  // по умолчанию отмечены готовые и ещё не выложенные клипы — без времени или с временем в будущем,
+  // чтобы после смены времени в «Во сколько выкладывать» «Распределить» сразу переставило и их
+  // (раньше клипы с уже поставленным временем не отмечались и оставались на старом времени)
   planPick.clear();
-  for (const c of state.project.clips) if (c.exportedPath && !c.plan && !isPosted(c)) planPick.add(c.id);
+  const soon = Date.now() + 20 * 60000;
+  for (const c of state.project.clips) if (c.exportedPath && !isPosted(c) && (!c.plan || new Date(c.plan) > soon)) planPick.add(c.id);
   renderPlanTable();
   $('#modal-plan').classList.remove('hidden');
 }
@@ -2116,6 +2329,193 @@ function makePlan() {
   planChanged();
   toast(tr('Запланировано клипов: {n}', { n: clips.length }), 'ok');
 }
+// время за день запоминаем сразу, а не только по «Распределить» (иначе при следующем открытии возвращалось старое)
+$('#plan-times').onchange = () => {
+  const times = parseTimes($('#plan-times').value);
+  if (!times.length) return;
+  state.settings = { ...(state.settings || {}), planTimes: times.join(', ') };
+  api.setSettings({ planTimes: times.join(', ') }).catch(() => {});
+};
+// ---------- пакетная публикация по плану (TikTok) ----------
+// Выбранные клипы по очереди: окно загрузки → подпись (сверяется) → время (сверяется) → «Запланировать»
+// → проверка в TikTok Studio, что ролик появился с этим временем. Подпись и время берутся из клипа
+// прямо перед его загрузкой, поэтому правки, сделанные во время очереди, тоже попадают.
+let autoRun = null;
+const TT_MAX_CAPTION = 4000;
+function autoProblem(c) {
+  if (!c.exportedPath) return tr('не экспортирован');
+  if (c.posted && c.posted.tt) return tr('уже отмечен «выложено» в TikTok');
+  if (!String(c.title || '').trim()) return tr('нет хука — подпись будет пустой');
+  if (!c.plan) return tr('нет времени публикации');
+  const mins = (new Date(c.plan) - Date.now()) / 60000;
+  if (!(mins >= 20)) return tr('время уже прошло или до него меньше 20 минут');
+  if (mins > 30 * 1440) return tr('TikTok планирует максимум на 30 дней вперёд');
+  if (publishText(c, 'lines').join('\n').length > TT_MAX_CAPTION) return tr('подпись длиннее {n} символов', { n: TT_MAX_CAPTION });
+  return '';
+}
+function renderAutoRun() {
+  const r = autoRun;
+  $('#plan-run').classList.toggle('hidden', !r);
+  if (!r) return;
+  const n = r.rows.filter((x) => x.state === 'ok').length;
+  $('#plan-run-title').textContent = r.running ? tr('Выкладываю по плану: {n} из {m}', { n, m: r.rows.filter((x) => x.state !== 'skip').length }) : tr('Готово: запланировано {n}', { n });
+  $('#plan-run-stop').classList.toggle('hidden', !r.running);
+  const icon = { wait: '⏳', run: '▶️', ok: '✅', fail: '⚠️', skip: '—', unsure: '❔' };
+  $('#plan-run-table').innerHTML = r.rows
+    .map((x) => `<tr class="${x.state === 'fail' ? 'warn' : ''}"><td>${icon[x.state] || ''}</td><td>${esc(x.clip.plan ? fmtPlan(x.clip.plan) : '')}</td><td class="pl-hook">${esc(x.clip.title || '')}</td><td class="small ${x.state === 'fail' ? 'warn' : 'muted'}">${esc(x.note || '')}</td></tr>`)
+    .join('');
+}
+$('#plan-run-stop').onclick = () => {
+  if (!autoRun) return;
+  autoRun.stop = true;
+  $('#plan-run-stop').disabled = true;
+  toast(tr('Остановлю после текущего клипа'), 'ok');
+};
+async function startAutoPlan() {
+  if (autoRun && autoRun.running) return toast(tr('Очередь уже идёт'), 'err');
+  const p = state.project;
+  const prof = projProfile();
+  const picked = p.clips.filter((c) => planPick.has(c.id) && targetsOf(c).tt);
+  if (!picked.length) return toast(tr('Отметьте галочкой клипы с включённым TT.'), 'err');
+  await flushSave();
+  // вход в TikTok именно в профиле этого проекта
+  profInfo = await api.getProfiles();
+  const pr = profById(prof);
+  if (!pr || !pr.login.tt) {
+    toast(tr('В профиле «{n}» нет входа в TikTok — войдите в «Профили и аккаунты».', { n: pr ? pr.name : prof }), 'err');
+    return $('#btn-profiles').click();
+  }
+  $('#plan-auto').disabled = true;
+  $('#plan-auto').textContent = tr('Проверяю TikTok…');
+  // свежий список роликов аккаунта: что уже есть, повторно не выкладываем
+  let account = '';
+  try {
+    statsCache[prof] = await api.refreshStats(prof, 'tt');
+    const a = statsCache[prof].tt && statsCache[prof].tt.account;
+    account = a ? [a.name, a.handle ? '@' + a.handle : ''].filter(Boolean).join(' ') : '';
+  } catch (e) {
+    toast(e.message, 'err');
+    $('#plan-auto').disabled = false;
+    return renderPlanTable();
+  }
+  renderPlanTable();
+  const sorted = [...picked].sort((a, b) => (a.plan || '9').localeCompare(b.plan || '9'));
+  const times = new Map();
+  const rows = sorted.map((c) => {
+    let note = autoProblem(c);
+    const on = clipStats(c).tt;
+    if (!note && on) note = tr('такой ролик уже есть в TikTok ({d})', { d: on.scheduled ? tr('запланирован на {t}', { t: fmtPlan(localIso(new Date(on.scheduled))) }) : fmtAgo(on.created) });
+    if (!note && times.has(c.plan)) note = tr('то же время, что у «{h}»', { h: times.get(c.plan) });
+    if (!note) times.set(c.plan, c.title);
+    return { clip: c, state: note ? 'skip' : 'wait', note };
+  });
+  const go = rows.filter((x) => x.state === 'wait');
+  if (!go.length) {
+    autoRun = { rows, running: false };
+    renderAutoRun();
+    return toast(tr('Нечего выкладывать — причины в списке.'), 'err');
+  }
+  const lines = go.map((x) => `• ${fmtPlan(x.clip.plan)} — ${x.clip.title}`).join('\n');
+  const skipped = rows.length - go.length;
+  const ok = confirm(
+    tr('Аккаунт TikTok: {a} (профиль «{n}»)', { a: account || tr('вход выполнен'), n: pr.name }) +
+      '\n\n' +
+      tr('Программа сама загрузит и запланирует {k} клип(ов):', { k: go.length }) +
+      '\n' +
+      lines +
+      (skipped ? '\n\n' + tr('Пропущено: {k} (причины будут в списке)', { k: skipped }) : '') +
+      '\n\n' +
+      tr('Перед каждым нажатием «Запланировать» подпись и время сверяются с программой. Начать?')
+  );
+  if (!ok) return;
+  autoRun = { rows, running: true, stop: false };
+  $('#plan-run-stop').disabled = false;
+  renderAutoRun();
+  let fails = 0;
+  for (const row of go) {
+    if (autoRun.stop) {
+      row.state = 'skip';
+      row.note = tr('остановлено');
+      continue;
+    }
+    // клип могли поправить, пока шла очередь: берём текущее состояние и проверяем заново
+    const c = state.project === p ? p.clips.find((x) => x.id === row.clip.id) : null;
+    const problem = c ? autoProblem(c) : tr('проект закрыт');
+    if (problem) {
+      row.state = 'fail';
+      row.note = problem;
+      renderAutoRun();
+      continue;
+    }
+    row.clip = c;
+    row.state = 'run';
+    row.note = tr('загружаю в TikTok…');
+    renderAutoRun();
+    await flushSave();
+    let res;
+    try {
+      res = await api.publishAuto('tt', c.exportedPath, { texts: publishTexts(c, 'tt'), fill: publishFill(c, 'tt'), plan: c.plan, clipId: c.id, profile: prof });
+    } catch (e) {
+      res = { ok: false, note: e.message };
+    }
+    if (!res.ok && !res.unsure) {
+      row.state = 'fail';
+      row.note = res.note || tr('не получилось');
+      renderAutoRun();
+      if (++fails >= 2) {
+        autoRun.stop = true;
+        toast(tr('Два сбоя подряд — очередь остановлена. Окна с ошибкой оставлены открытыми.'), 'err');
+      }
+      continue;
+    }
+    fails = 0;
+    if (res.dry) {
+      row.state = 'ok';
+      row.note = res.note;
+      renderAutoRun();
+      continue;
+    }
+    // проверка в TikTok Studio: ролик есть и стоит на нужное время
+    row.note = tr('проверяю в TikTok Studio…');
+    renderAutoRun();
+    let hit = null;
+    for (let i = 0; i < 3 && !hit; i++) {
+      await new Promise((r) => setTimeout(r, i ? 8000 : 4000));
+      try {
+        statsCache[prof] = await api.refreshStats(prof, 'tt');
+        hit = clipStats(c).tt || null;
+      } catch {}
+    }
+    const want = new Date(c.plan).getTime();
+    if (hit) {
+      c.posted = { ...(c.posted || {}), tt: true };
+      c.ttId = hit.id;
+      scheduleSave();
+      const sameTime = hit.scheduled && Math.abs(hit.scheduled - want) < 6 * 60000;
+      row.state = sameTime ? 'ok' : 'unsure';
+      row.note = sameTime ? tr('запланировано на {t}, проверено в TikTok Studio ✓', { t: fmtPlan(localIso(new Date(hit.scheduled))) }) : hit.scheduled ? tr('в TikTok стоит другое время: {t} — проверьте', { t: fmtPlan(localIso(new Date(hit.scheduled))) }) : tr('TikTok уже опубликовал ролик (не запланировал) — проверьте');
+    } else {
+      row.state = 'unsure';
+      row.note = tr('нажато, но в TikTok Studio ролик пока не виден — проверьте там, прежде чем запускать ещё раз');
+    }
+    renderAutoRun();
+    renderClipList();
+  }
+  autoRun.running = false;
+  renderAutoRun();
+  renderPlanTable();
+  renderClipList();
+  if (curClip()) fillPublish(curClip());
+  const done = rows.filter((x) => x.state === 'ok').length;
+  toast(tr('Пакетная публикация: запланировано {n} из {m}', { n: done, m: go.length }), done === go.length ? 'ok' : 'err');
+}
+$('#plan-auto').onclick = () =>
+  startAutoPlan()
+    .catch((e) => toast(e.message, 'err'))
+    .finally(() => {
+      $('#plan-auto').disabled = false;
+      renderPlanTable();
+    });
 $('#btn-plan').onclick = openPlan;
 $('#plan-make').onclick = makePlan;
 $('#plan-close').onclick = () => $('#modal-plan').classList.add('hidden');
@@ -2125,27 +2525,40 @@ $('#plan-clear').onclick = () => {
   for (const c of state.project.clips) if (planPick.has(c.id)) c.plan = null;
   planChanged();
 };
-$('#f-plan').onchange = (e) => {
-  updateClip({ plan: e.target.value || null }, { list: true });
-  fillPublish(curClip());
+// «input», а не только «change»: время, исправленное прямо перед нажатием «Загрузить»,
+// должно сразу попасть в клип
+const setPlanFromInput = (e) => {
+  const v = e.target.value || null;
+  if ((curClip().plan || null) === v) return;
+  updateClip({ plan: v }, { list: true });
+  fillPublishNote(curClip());
+  pushPlans();
 };
+$('#f-plan').oninput = setPlanFromInput;
+$('#f-plan').onchange = setPlanFromInput;
 $('#f-plan-clear').onclick = () => {
   updateClip({ plan: null }, { list: true });
   fillPublish(curClip());
+  pushPlans();
 };
+// Обновляет подсказку и кнопки, не трогая само поле времени (иначе оно сбрасывается во время ввода).
+function fillPublishNote(c) {
+  $('#f-plan-note').textContent = c.plan ? planWarn(c.plan, c) || tr('На площадке нажмите «Запланировать» — время будет на панели окна загрузки.') : tr('Без времени — публикация сразу.');
+  for (const row of $$('#publish .pub-row')) $('[data-upload]', row).textContent = c.plan ? tr('Загрузить и запланировать') : tr('Загрузить');
+}
 
 function fillPublish(c) {
   const box = $('#publish');
   box.classList.toggle('hidden', !c.exportedPath);
   const t = targetsOf(c);
-  $('#f-plan').value = c.plan || '';
-  $('#f-plan-note').textContent = c.plan ? planWarn(c.plan, c) || tr('На площадке нажмите «Запланировать» — время будет на панели окна загрузки.') : tr('Без времени — публикация сразу.');
+  // поле, которое сейчас редактируют, не перезаписываем
+  if (document.activeElement !== $('#f-plan')) $('#f-plan').value = c.plan || '';
+  fillPublishNote(c);
   for (const row of $$('.pub-row', box)) {
     const pf = row.dataset.p;
     $('[data-posted]', row).checked = Boolean(c.posted && c.posted[pf]);
     $('[data-target]', row).checked = t[pf];
     row.classList.toggle('off', !t[pf]);
-    $('[data-upload]', row).textContent = c.plan ? tr('Загрузить и запланировать') : tr('Загрузить');
   }
   const pr = profById(projProfile());
   if (pr) {
@@ -2175,8 +2588,14 @@ for (const row of $$('#publish .pub-row')) {
     const c = publishReady();
     if (!c) return;
     if (!targetsOf(c)[pf]) updateClip({ targets: { ...targetsOf(c), [pf]: true } }, { list: true });
+    // время могли исправить в поле, но событие ещё не пришло — берём то, что видно на экране
+    const shown = $('#f-plan').value || null;
+    if ((c.plan || null) !== shown) updateClip({ plan: shown }, { list: true });
     try {
+      await flushSave();
       await api.publishOpen(pf, c.exportedPath, { texts: publishTexts(c, pf), fill: publishFill(c, pf), plan: c.plan || null, clipId: c.id, profile: projProfile() });
+      openedPlan.set(c.id, c.plan || null);
+      openedText.set(c.id, textSig(c));
       toast(tr('Окно загрузки открыто. Если нужно — войдите в аккаунт, видео прикрепится само.'), 'ok');
     } catch (e) {
       toast(e.message, 'err');

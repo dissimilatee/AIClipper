@@ -16,6 +16,18 @@
   const cy = (f) => f[1] + f[3] / 2;
   const area = (f) => f[2] * f[3];
 
+  // «Игра снизу» (подкаст сверху, залипательный геймплей снизу): работает в режимах слежения, «вручную» и размытого фона.
+  const FILLER_MODES = ['track', 'crop', 'blur'];
+  const hasFiller = (clip) => Boolean(clip && clip.filler && FILLER_MODES.includes(clip.mode));
+  // высота полосы подкаста в кадре 1080×1920 (чётная)
+  function podHeight(clip) {
+    if (!hasFiller(clip)) return 1920;
+    const share = clamp(Number.isFinite(clip.fillerShare) ? clip.fillerShare : 0.5, 0.35, 0.7);
+    return Math.max(2, Math.round((1920 * share) / 2) * 2);
+  }
+  // пропорции окна подкаста (ширина / высота): 9:16 без игры, шире — с игрой
+  const podAspect = (clip) => 1080 / podHeight(clip);
+
   // Что за сцена в клипе: нет лиц / один человек / двое рядом.
   function analyze(samples, clip, srcW, srcH, boxes = null) {
     const ss = inClip(samples, clip);
@@ -42,8 +54,9 @@
   function trackPath(samples, clip, srcW, srcH) {
     const ss = inClip(samples, clip);
     const zoom = Math.max(1, clip.zoom || 1);
-    const cwN = Math.min(1, (srcH * 9) / 16 / srcW) / zoom; // ширина окна в долях кадра
-    const chN = Math.min(1, (srcW * 16) / 9 / srcH) / zoom;
+    const ar = podAspect(clip);
+    const cwN = Math.min(1, (srcH * ar) / srcW) / zoom; // ширина окна в долях кадра
+    const chN = Math.min(1, srcW / ar / srcH) / zoom;
     const toCrop = (x, y) => [
       cwN >= 0.999 ? 0.5 : clamp((x - cwN / 2) / (1 - cwN), 0, 1),
       chN >= 0.999 ? 0.5 : clamp((y - chN * 0.4) / (1 - chN), 0, 1), // лицо чуть выше центра
@@ -344,5 +357,5 @@
     return out.filter(([a, b]) => b - a > 0.3);
   }
 
-  return { analyze, trackPath, at, splitLayout, streamLayout, applyToClip, missingRanges, findCam, isWebcam, faceGroups, camCandidates };
+  return { hasFiller, podHeight, podAspect, analyze, trackPath, at, splitLayout, streamLayout, applyToClip, missingRanges, findCam, isWebcam, faceGroups, camCandidates };
 });

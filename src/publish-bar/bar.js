@@ -22,6 +22,11 @@ window.bar.onInit((d) => {
   $('reattach').textContent = L.reattach;
   $('posted').textContent = L.posted;
   $('reattach').onclick = () => window.bar.action('reattach');
+  $('refill').textContent = L.refill;
+  $('refill').onclick = () => window.bar.action('refill');
+  $('reschedule').textContent = L.reschedule;
+  $('reschedule').hidden = !d.canReschedule;
+  $('reschedule').onclick = () => window.bar.action('reschedule');
   $('posted').onclick = () => window.bar.action('posted');
   const texts = $('texts');
   texts.textContent = '';
@@ -30,11 +35,14 @@ window.bar.onInit((d) => {
     b.title = t.text;
     texts.append(b, ' ');
   }
+  // панель может прийти ещё раз (время поменяли в программе) — сначала всё сбрасываем
+  const p = $('plan');
+  $('plan-box').hidden = !d.plan;
+  p.hidden = !d.plan;
+  p.textContent = '';
+  $('warn').hidden = true;
+  $('warn').textContent = '';
   if (d.plan) {
-    $('plan-box').hidden = false;
-    const p = $('plan');
-    p.hidden = false;
-    p.textContent = '';
     p.append(d.plan.label + ' ');
     const bd = btn(d.plan.date, () => copy(d.plan.date, bd));
     const bt = btn(d.plan.time, () => copy(d.plan.time, bt));

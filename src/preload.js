@@ -50,6 +50,8 @@ contextBridge.exposeInMainWorld('api', {
   onOpenProject: on('open-project'),
   onUpdate: on('update-available'),
   publishOpen: (platform, file, opts) => call('publish:open', platform, file, opts),
+  publishUpdate: (clipId, patch) => call('publish:update', clipId, patch),
+  publishAuto: (platform, file, opts) => call('publish:auto', platform, file, opts),
   publishBrowser: (platform, file, text, planned) => call('publish:browser', platform, file, text, planned),
   onPublish: on('publish-event'),
   getProfiles: () => call('profiles:get'),

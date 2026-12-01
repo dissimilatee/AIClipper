@@ -356,6 +356,8 @@
     if (clip.mode === 'split') capY = 0.5;
     // «Стрим»: субтитры на стыке вебки и игры — так они никогда не закрывают лицо
     if (clip.mode === 'stream' && project) capY = compute(project.width, project.height, clip, 0).boundary;
+    // «Игра снизу»: субтитры на стыке подкаста и игры
+    if (project && window.ClipTracking.hasFiller(clip)) capY = compute(project.width, project.height, clip, 0).boundary;
     if (Number.isFinite(clip.capY)) capY = clip.capY;
     if (Number.isFinite(clip.titleY)) titleY = clip.titleY;
     return { capY, titleY };
@@ -399,8 +401,35 @@
     return blurCanvas2;
   }
 
-  function drawVideo(ctx, W, H, video, project, clip, t = 0) {
+  // filler — <video> с фоновой игрой («Игра снизу»); нет — полоса игры остаётся тёмной.
+  function drawVideo(ctx, W, H, video, project, clip, t = 0, filler = null) {
     const L = compute(project.width, project.height, clip, t);
+    if (L.fill) {
+      const k = W / OUT_W;
+      const y = L.fill.y * k;
+      const h = H - y;
+      ctx.fillStyle = '#111';
+      ctx.fillRect(0, y, W, h);
+      if (filler && filler.readyState >= 2 && filler.videoWidth) {
+        // заполняем полосу целиком, лишнее по краям обрезаем — как в экспорте
+        const s = Math.max(W / filler.videoWidth, h / filler.videoHeight);
+        const sw = W / s;
+        const sh = h / s;
+        ctx.drawImage(filler, (filler.videoWidth - sw) / 2, (filler.videoHeight - sh) / 2, sw, sh, 0, y, W, h);
+      }
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, W, y);
+      ctx.clip();
+      drawPod(ctx, W, y, video, project, L);
+      ctx.restore();
+      return;
+    }
+    drawPod(ctx, W, H, video, project, L);
+  }
+
+  // Рисует кадр по геометрии L в прямоугольник W×H (весь кадр или полосу подкаста).
+  function drawPod(ctx, W, H, video, project, L) {
     const k = W / OUT_W;
     const vw = video.videoWidth || project.width;
     const vh = video.videoHeight || project.height;

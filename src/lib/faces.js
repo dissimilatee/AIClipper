@@ -36,13 +36,19 @@ async function ensure(project, ranges, onProgress = () => {}, key) {
     for (const r of Tracking.missingRanges(data.analyzed, Math.max(0, a), Math.min(project.duration, b))) todo.push(r);
   }
   const total = todo.reduce((n, [a, b]) => n + (b - a), 0);
-  let done = 0;
-  for (const [a, b] of todo) {
+  // Отрезки анализируем по 3 одновременно: утилита почти не грузит процессор (Vision работает на
+  // нейроядрах, видео декодирует медиаблок) и в основном ждёт — три отрезка идут почти как один.
+  const part = new Map(); // отрезок → сколько секунд из него уже разобрано
+  const report = () => onProgress(Math.min(99, ([...part.values()].reduce((n, x) => n + x, 0) / total) * 100));
+  const one = async ([a, b]) => {
     const r = await run(bin, [project.sourcePath, String(a), String(b), String(FPS)], {
       key,
       onStderr: (s) => {
         const m = s.match(/progress (\d+)/g);
-        if (m) onProgress(Math.min(99, ((done + ((b - a) * Number(m[m.length - 1].split(' ')[1])) / 100) / total) * 100));
+        if (m) {
+          part.set(a, ((b - a) * Number(m[m.length - 1].split(' ')[1])) / 100);
+          report();
+        }
       },
     });
     for (const line of r.stdout.split('\n')) {
@@ -52,8 +58,14 @@ async function ensure(project, ranges, onProgress = () => {}, key) {
       } catch {}
     }
     data.analyzed.push([a, b]);
-    done += b - a;
-  }
+    part.set(a, b - a);
+    report();
+  };
+  const queue = [...todo];
+  const worker = async () => {
+    while (queue.length) await one(queue.shift());
+  };
+  await Promise.all(Array.from({ length: Math.min(3, queue.length) }, worker));
   if (todo.length) {
     data.samples.sort((x, y) => x.t - y.t);
     // убираем дубли на стыках

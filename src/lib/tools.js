@@ -43,6 +43,13 @@ const running = new Map();
 function run(cmd, args, { key, cwd, env, input, onStdout, onStderr, allowFail } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { cwd, env: env || ENV });
+    // ffmpeg, whisper и анализ лиц — фоновая работа: пониженный приоритет, чтобы браузер, музыка и сама
+    // программа не подтормаживали. Когда Mac свободен, скорость та же — приоритет решает только при споре за ядра.
+    if (child.pid) {
+      try {
+        require('os').setPriority(child.pid, 10);
+      } catch {}
+    }
     if (input != null) {
       child.stdin.on('error', () => {});
       child.stdin.end(input);

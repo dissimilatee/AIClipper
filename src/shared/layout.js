@@ -8,9 +8,10 @@
   const even = (n) => Math.max(2, Math.round(n / 2) * 2);
   const clamp01 = (v) => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0.5));
 
-  function cropRect(srcW, srcH, zoom, cx, cy) {
-    const baseW = Math.min(srcW, (srcH * 9) / 16);
-    const baseH = Math.min(srcH, (srcW * 16) / 9);
+  // ar — пропорции окна (ширина / высота): 9:16 на весь кадр или шире, если снизу «игра»
+  function cropRect(srcW, srcH, zoom, cx, cy, ar = 9 / 16) {
+    const baseW = Math.min(srcW, srcH * ar);
+    const baseH = Math.min(srcH, srcW / ar);
     const sw = Math.min(even(baseW / zoom), srcW - (srcW % 2));
     const sh = Math.min(even(baseH / zoom), srcH - (srcH % 2));
     return {
@@ -90,8 +91,40 @@
   // crop / track: окно 9:16 (sx,sy,sw,sh) из исходника на весь кадр.
   // blur: исходник целиком (fw×fh) поверх размытой копии, в позиции (fx,fy).
   // split: два окна исходника — в верхнюю и нижнюю половину кадра.
+  // «Игра снизу»: подкаст рисуется в верхнюю полосу высотой podH, ниже — фоновое видео (fill).
   function compute(srcW, srcH, clip, t = 0) {
+    const L = computeBase(srcW, srcH, clip, t);
+    if (Tracking.hasFiller(clip)) {
+      L.podH = Tracking.podHeight(clip);
+      L.fill = { y: L.podH, h: OUT_H - L.podH };
+      L.boundary = L.podH / OUT_H;
+    } else {
+      L.podH = OUT_H;
+      L.fill = null;
+    }
+    return L;
+  }
+
+  // С какого места фонового видео начинать в этом клипе: у каждого клипа своё, но всегда одно и то же
+  // (превью и экспорт совпадают). fillerDur — длина фонового видео, len — длина клипа (секунды).
+  function fillerOffset(clip, fillerDur, len) {
+    const room = (fillerDur || 0) - (len || 0) - 0.5;
+    if (!(room > 0)) return 0;
+    let h = 2166136261;
+    for (const ch of String(clip.id || '')) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+    // перемешиваем биты, чтобы похожие id давали далёкие места
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x85ebca6b);
+    h ^= h >>> 13;
+    h = Math.imul(h, 0xc2b2ae35);
+    h ^= h >>> 16;
+    return ((h >>> 0) / 4294967296) * room;
+  }
+
+  function computeBase(srcW, srcH, clip, t) {
     const zoom = Math.max(1, Math.min(4, clip.zoom || 1));
+    const PH = Tracking.podHeight(clip);
+    const ar = OUT_W / PH;
     if (clip.mode === 'split' && clip.split) {
       return { mode: 'split', top: clip.split.top, bottom: clip.split.bottom };
     }
@@ -99,8 +132,8 @@
     if (clip.mode === 'blur') {
       let fw = OUT_W * zoom;
       let fh = (fw * srcH) / srcW;
-      if (fh > OUT_H * zoom) {
-        fh = OUT_H * zoom;
+      if (fh > PH * zoom) {
+        fh = PH * zoom;
         fw = (fh * srcW) / srcH;
       }
       fw = even(fw);
@@ -110,15 +143,15 @@
         fw,
         fh,
         fx: Math.round((OUT_W - fw) * clamp01(clip.cropX)),
-        fy: Math.round((OUT_H - fh) * clamp01(clip.cropY)),
+        fy: Math.round((PH - fh) * clamp01(clip.cropY)),
       };
     }
     if (clip.mode === 'track' && clip.track && clip.track.length) {
       const [x, y] = Tracking.at(clip.track, t);
-      return cropRect(srcW, srcH, zoom, x, y);
+      return cropRect(srcW, srcH, zoom, x, y, ar);
     }
-    return cropRect(srcW, srcH, zoom, clip.cropX, clip.cropY);
+    return cropRect(srcW, srcH, zoom, clip.cropX, clip.cropY, ar);
   }
 
-  return { OUT_W, OUT_H, compute, cropRect, streamGeom, STREAM_DEFAULTS };
+  return { OUT_W, OUT_H, compute, cropRect, streamGeom, fillerOffset, STREAM_DEFAULTS };
 });

@@ -8,6 +8,7 @@ const path = require('path');
 const { bins, run } = require('./tools');
 const Layout = require('../shared/layout');
 const Cuts = require('../shared/cuts');
+const ClipCaption = require('../shared/caption');
 
 // Папка с готовыми клипами: «Клипы <ник стримера>» (по «Порядку монтажа»).
 function nickOf(handle) {
@@ -30,7 +31,22 @@ function safeName(s) {
 }
 
 // Граф видео для режима кадрирования. tmp — папка для вспомогательных файлов (sendcmd).
-function videoGraph(project, clip, tmp, duration, fps, vin = '[0:v]', tl = null) {
+// fillerIn — номер входа ffmpeg с фоновым видео («Игра снизу»), если оно есть.
+function videoGraph(project, clip, tmp, duration, fps, vin = '[0:v]', tl = null, fillerIn = null) {
+  const L = Layout.compute(project.width, project.height, clip, 0);
+  if (!L.fill || fillerIn == null) return podGraph(project, clip, tmp, duration, fps, vin, tl, Layout.OUT_H, '[base]');
+  // подкаст — в верхнюю полосу, фоновое видео заполняет нижнюю целиком (лишнее обрезается), без звука
+  const W = Layout.OUT_W;
+  const fh = L.fill.h;
+  return [
+    podGraph(project, clip, tmp, duration, fps, vin, tl, L.podH, '[pod]'),
+    `[${fillerIn}:v]scale=${W}:${fh}:force_original_aspect_ratio=increase,crop=${W}:${fh},fps=${fps},setsar=1,setpts=PTS-STARTPTS[fil]`,
+    `[pod][fil]vstack=inputs=2:shortest=1,setsar=1[base]`,
+  ].join(';');
+}
+
+// Кадр подкаста (или всего клипа без «игры»): W×PH, на выходе метка out.
+function podGraph(project, clip, tmp, duration, fps, vin, tl, PH, out) {
   const { OUT_W: W, OUT_H: H } = Layout;
   const L = Layout.compute(project.width, project.height, clip, 0);
   const srcRel = (t) => (tl ? tl.toSrc(t) - clip.start : t);
@@ -70,18 +86,26 @@ function videoGraph(project, clip, tmp, duration, fps, vin = '[0:v]', tl = null)
       lines.push(`${t.toFixed(4)} crop@trk x ${r.sx}, crop@trk y ${r.sy};`);
     }
     fs.writeFileSync(path.join(tmp, 'track.txt'), lines.join('\n'));
-    return `${vin}sendcmd=f=track.txt,crop@trk=${L.sw}:${L.sh}:${L.sx}:${L.sy},scale=${W}:${H}:flags=lanczos,setsar=1[base]`;
+    return `${vin}sendcmd=f=track.txt,crop@trk=${L.sw}:${L.sh}:${L.sx}:${L.sy},scale=${W}:${PH}:flags=lanczos,setsar=1${out}`;
   }
   if (L.mode === 'crop') {
-    return `${vin}crop=${L.sw}:${L.sh}:${L.sx}:${L.sy},scale=${W}:${H}:flags=lanczos,setsar=1[base]`;
+    return `${vin}crop=${L.sw}:${L.sh}:${L.sx}:${L.sy},scale=${W}:${PH}:flags=lanczos,setsar=1${out}`;
   }
+  const ev = (n) => Math.max(2, Math.round(n / 2) * 2);
+  const bw = ev(W / 6);
+  const bh = ev(PH / 6);
   return [
     `${vin}split=2[a][b]`,
     // фон: уменьшаем, размываем и увеличиваем обратно — быстро и мягко
-    `[a]scale=${W / 6}:${H / 6}:force_original_aspect_ratio=increase,crop=${W / 6}:${H / 6},gblur=sigma=8,scale=${W}:${H},eq=brightness=-0.07:saturation=1.15[bg]`,
+    `[a]scale=${bw}:${bh}:force_original_aspect_ratio=increase,crop=${bw}:${bh},gblur=sigma=8,scale=${W}:${PH},eq=brightness=-0.07:saturation=1.15[bg]`,
     `[b]scale=${L.fw}:${L.fh}:flags=lanczos[fg]`,
-    `[bg][fg]overlay=x=${L.fx}:y=${L.fy},setsar=1[base]`,
+    `[bg][fg]overlay=x=${L.fx}:y=${L.fy},setsar=1${out}`,
   ].join(';');
+}
+
+async function mediaDuration(file) {
+  const r = await run(bins().ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', file], { allowFail: true });
+  return Number(String(r.stdout).trim()) || 0;
 }
 
 async function encode(args, key, total, onProgress, cwd) {
@@ -148,24 +172,37 @@ async function exportClip({ project, clip, index, frames, settings, key, words, 
     }
 
     const fps = 30; // «Стиль клипа»: 1080×1920, 30 к/с, H.264, AAC
+    // «Игра снизу»: фоновое видео из настроек, по кругу, с места, своего для каждого клипа
+    let filler = null;
+    if (Layout.compute(project.width, project.height, clip, 0).fill) {
+      const fp = settings.fillerPath;
+      if (!fp || !fs.existsSync(fp)) throw new Error(tr('Не выбрано видео для «Игры снизу» (или файл удалён). Выберите его в «Кадрировании».'));
+      const fd = await mediaDuration(fp);
+      filler = { path: fp, index: hasOverlay ? 2 : 1, offset: Layout.fillerOffset(clip, fd, duration) };
+    }
     let graph;
     let audioOut = null;
     if (jump) {
-      graph = concatGraph(tl.segs, clip.start, project.hasAudio) + ';' + videoGraph(project, clip, tmp, duration, fps, '[vcat]', tl);
+      graph = concatGraph(tl.segs, clip.start, project.hasAudio) + ';' + videoGraph(project, clip, tmp, duration, fps, '[vcat]', tl, filler && filler.index);
       if (project.hasAudio) {
         graph += settings.loudnorm ? ';[acat]loudnorm=I=-14:TP=-1.5:LRA=11[aout]' : ';[acat]anull[aout]';
         audioOut = '[aout]';
       }
     } else {
-      graph = videoGraph(project, clip, tmp, duration, fps);
+      graph = videoGraph(project, clip, tmp, duration, fps, '[0:v]', null, filler && filler.index);
     }
     if (hasOverlay) {
       graph += `;[1:v]format=yuva420p,setpts=PTS-STARTPTS[ov];[base]format=yuv420p[basey];[basey][ov]overlay=0:0:eof_action=pass:format=yuv420[v]`;
     } else {
       graph += `;[base]format=yuv420p[v]`;
     }
-    const input = ['-y', '-hide_banner', '-nostats', '-ss', clip.start.toFixed(3), '-t', span.toFixed(3), '-i', project.sourcePath];
-    if (hasOverlay) input.push('-f', 'concat', '-safe', '0', '-i', path.join(tmp, 'overlay.txt'));
+    const inputs = (hwDecode) => {
+      const hw = hwDecode ? ['-hwaccel', 'videotoolbox'] : [];
+      const a = ['-y', '-hide_banner', '-nostats', ...hw, '-ss', clip.start.toFixed(3), '-t', span.toFixed(3), '-i', project.sourcePath];
+      if (hasOverlay) a.push('-f', 'concat', '-safe', '0', '-i', path.join(tmp, 'overlay.txt'));
+      if (filler) a.push('-stream_loop', '-1', ...hw, '-ss', filler.offset.toFixed(3), '-i', filler.path);
+      return a;
+    };
     const common = ['-filter_complex', graph, '-map', '[v]'];
     if (project.hasAudio) {
       if (audioOut) common.push('-map', audioOut);
@@ -179,11 +216,12 @@ async function exportClip({ project, clip, index, frames, settings, key, words, 
 
     const hw = ['-c:v', 'h264_videotoolbox', '-b:v', '12M', '-maxrate', '16M', '-profile:v', 'high', '-allow_sw', '1'];
     const sw = ['-c:v', 'libx264', '-preset', 'medium', '-crf', '19', '-profile:v', 'high'];
+    // кодирует и декодирует медиаблок чипа; если не вышло — всё программно, как раньше
     try {
-      await encode([...input, ...common, ...hw, outPath], key, duration, onProgress, tmp);
+      await encode([...inputs(true), ...common, ...hw, outPath], key, duration, onProgress, tmp);
     } catch (e) {
       if (e.cancelled) throw e;
-      await encode([...input, ...common, ...sw, outPath], key, duration, onProgress, tmp);
+      await encode([...inputs(false), ...common, ...sw, outPath], key, duration, onProgress, tmp);
     }
 
     writeCaptions(project, exportsDir, path.basename(outPath), clip);
@@ -199,29 +237,53 @@ async function exportClip({ project, clip, index, frames, settings, key, words, 
   }
 }
 
-// «подписи.md»: для каждого клипа — хук, ник стримера, 3–5 хэштегов и строка с текстом кампании.
+// «подписи.md»: для каждого клипа — хук, описание, ник стримера, 3–5 хэштегов и строка с текстом кампании.
+// Вызывается при экспорте и при каждом сохранении проекта (syncCaptions), чтобы файл не отставал от правок.
+function captionEntry(project, clip) {
+  const nick = nickOf(project.style && project.style.handle);
+  const p = ClipCaption.parts(clip, { nick: nick ? '@' + nick : '', campaign: project.style && project.style.campaign });
+  return {
+    hook: p.hook,
+    nick: p.nick || '@' + tr('ник_стримера'),
+    tags: p.tags.join(' '),
+    campaign: p.campaign || tr('[текст кампании]'),
+    caption: p.desc,
+  };
+}
 function writeCaptions(project, dir, file, clip) {
+  writeCaptionsMany(dir, { [file]: captionEntry(project, clip) });
+}
+function writeCaptionsMany(dir, entries) {
   const store = path.join(dir, '.captions.json');
   let all = {};
   try {
     all = JSON.parse(fs.readFileSync(store, 'utf8'));
   } catch {}
-  const nick = nickOf(project.style && project.style.handle);
-  const tags = (clip.hashtags || []).slice(0, 5).map((h) => '#' + String(h).replace(/^#/, ''));
-  all[file] = {
-    hook: String(clip.title || '').toLocaleUpperCase(),
-    nick: nick ? '@' + nick : '@' + tr('ник_стримера'),
-    tags: tags.join(' '),
-    campaign: (project.style && project.style.campaign && project.style.campaign.trim()) || tr('[текст кампании]'),
-    caption: clip.caption || '',
-  };
-  fs.writeFileSync(store, JSON.stringify(all, null, 1));
+  const before = JSON.stringify(all);
+  Object.assign(all, entries);
+  const json = JSON.stringify(all, null, 1);
+  if (JSON.stringify(all) === before && fs.existsSync(path.join(dir, tr('подписи') + '.md'))) return; // ничего не поменялось
+  fs.writeFileSync(store, json);
   const md = [`# ${tr('Подписи')}`, ''];
   for (const f of Object.keys(all).sort()) {
     const e = all[f];
-    md.push(`## ${f}`, '', e.hook, e.nick, e.tags, e.campaign, '');
+    md.push(`## ${f}`, '', e.hook, ...(e.caption ? [e.caption] : []), e.nick, e.tags, e.campaign, '');
   }
   fs.writeFileSync(path.join(dir, tr('подписи') + '.md'), md.join('\n'));
+}
+// Все экспортированные клипы проекта: подписи в файлах = подписи в программе
+function syncCaptions(project) {
+  const byDir = {};
+  for (const c of project.clips || []) {
+    if (!c.exportedPath || !fs.existsSync(c.exportedPath)) continue;
+    const dir = path.dirname(c.exportedPath);
+    (byDir[dir] = byDir[dir] || {})[path.basename(c.exportedPath)] = captionEntry(project, c);
+  }
+  for (const [dir, entries] of Object.entries(byDir)) {
+    try {
+      writeCaptionsMany(dir, entries);
+    } catch {}
+  }
 }
 
 // Самопроверка готового клипа («Порядок монтажа», шаг 10): чёрные кадры, звук, тихое начало.
@@ -237,7 +299,7 @@ async function checkClip(file, { clip, tl, peaks, key }) {
     else if (v && Number(a.duration) < Number(v.duration) - 0.2) issues.push(tr('звук короче видео на {s} с', { s: (Number(v.duration) - Number(a.duration)).toFixed(1) }));
   } catch {}
   try {
-    const r = await run(ffmpeg, ['-hide_banner', '-nostats', '-i', file, '-vf', 'blackdetect=d=0.1:pic_th=0.95:pix_th=0.06', '-an', '-f', 'null', '-'], { key, allowFail: true, onStderr: () => {} });
+    const r = await run(ffmpeg, ['-hide_banner', '-nostats', '-hwaccel', 'videotoolbox', '-i', file, '-vf', 'blackdetect=d=0.1:pic_th=0.95:pix_th=0.06', '-an', '-f', 'null', '-'], { key, allowFail: true, onStderr: () => {} });
     const blacks = [...String(r.stderr).matchAll(/black_start:([\d.]+)\s+black_end:([\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])]);
     for (const [a, b] of blacks.slice(0, 3)) issues.push(tr('чёрные кадры {a}–{b} с', { a: a.toFixed(1), b: b.toFixed(1) }));
   } catch (e) {
@@ -263,4 +325,4 @@ async function checkClip(file, { clip, tl, peaks, key }) {
   return { issues };
 }
 
-module.exports = { exportClip, clipsDir, clipFileName, nickOf };
+module.exports = { exportClip, clipsDir, clipFileName, nickOf, syncCaptions };

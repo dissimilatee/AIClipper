@@ -152,6 +152,15 @@
               </div>
               <p id="f-mode-note" class="field-note"></p>
             </div>
+            <div id="f-filler-box" class="stream-box" data-help="filler">
+              <label class="chk"><input type="checkbox" id="f-filler" /> Игра снизу (подкаст сверху, геймплей снизу)</label>
+              <div id="f-filler-opts">
+                <div class="row gap"><button id="f-filler-pick" class="ghost small">Выбрать видео игры…</button><span id="f-filler-name" class="small muted"></span></div>
+                <label class="field">Высота подкаста <input id="f-fillershare" type="range" min="0.35" max="0.7" step="0.005" /></label>
+                <button id="f-filler-all" class="ghost small" title="Включить «Игру снизу» с такой же высотой во всех клипах проекта">Как здесь — во всех клипах</button>
+                <p class="field-note">Берите свою запись геймплея без звука и без чужих водяных знаков. Каждый клип начинается с нового места видео.</p>
+              </div>
+            </div>
             <button id="f-swap" class="ghost small hidden">⇅ Поменять спикеров местами</button>
             <div id="f-stream" class="stream-box hidden">
               <p class="field-note">Перетащите вебку или игру мышью прямо на превью, колесо мыши — масштаб.</p>
@@ -178,9 +187,10 @@
             <label class="field">Описание для публикации
               <textarea id="f-caption" rows="3"></textarea>
             </label>
-            <label class="field">Хэштеги (через пробел)
+            <label class="field">Хэштеги (через пробел, до 5)
               <input id="f-tags" type="text" />
             </label>
+            <p id="f-tags-note" class="field-note hidden"></p>
             <div id="f-reason" class="reason small"></div>
             <div class="row gap">
               <button id="btn-export-one" class="primary">Экспорт клипа</button>
@@ -191,7 +201,7 @@
               <h4>Публикация</h4>
               <p class="small muted">«Загрузить» откроет страницу площадки в окне программы, прикрепит видео и впишет подпись (в TikTok — и время). Проверьте и нажмите «Опубликовать» или «Запланировать». Не больше 3–5 клипов в день на аккаунт.</p>
               <div id="pub-profile" class="pub-profile small"></div>
-              <label class="field small pub-plan">Когда выложить <span class="row gap"><input id="f-plan" type="datetime-local" /><button id="f-plan-clear" class="ghost tiny">сразу</button></span>
+              <label class="field small pub-plan">Когда выложить <span class="row gap"><input id="f-plan" type="datetime-local" step="300" /><button id="f-plan-clear" class="ghost tiny">сразу</button></span>
                 <span id="f-plan-note" class="muted small"></span></label>
               <div class="pub-row" data-p="tt"><b>TikTok</b>
                 <button class="primary tiny" data-upload>Загрузить</button><button class="ghost tiny" data-copy="text">Скопировать текст</button>
@@ -388,7 +398,10 @@
       <label class="chk small"><input id="plan-only-exp" type="checkbox" checked /> только экспортированные</label>
     </div>
     <div class="report-wrap"><table class="report" id="plan-table"></table></div>
-    <div class="row gap end"><button id="plan-clear" class="ghost">Убрать время у выбранных</button><button id="plan-make" class="ghost">Распределить выбранные</button><button id="plan-close" class="primary">Готово</button></div></div></div>
+    <div id="plan-run" class="plan-run hidden"><div class="row gap"><b id="plan-run-title"></b><span class="grow"></span><button id="plan-run-stop" class="ghost small">Остановить после текущего</button></div>
+      <div class="report-wrap"><table class="report" id="plan-run-table"></table></div></div>
+    <p class="small muted">«Выложить по плану в TikTok» — программа сама по очереди загрузит выбранные клипы в TikTok аккаунта этого профиля, впишет подпись, поставит время и нажмёт «Запланировать»; дальше TikTok опубликует их в своё время, даже если компьютер выключен. Перед каждым нажатием подпись и время на странице сверяются с программой — если что-то не совпало, клип не публикуется, а окно остаётся открытым. YouTube и Instagram пока — кнопкой «Загрузить» у клипа.</p>
+    <div class="row gap end"><button id="plan-clear" class="ghost">Убрать время у выбранных</button><button id="plan-make" class="ghost">Распределить выбранные</button><button id="plan-auto" class="ghost">🚀 Выложить по плану в TikTok</button><button id="plan-close" class="primary">Готово</button></div></div></div>
   <div id="modal-profiles" class="modal hidden"><div class="modal-card wide"><h2>Профили и аккаунты</h2>
     <p class="small muted">У каждого профиля свои проекты и свой вход в TikTok, YouTube и Instagram. Клип всегда загружается в аккаунт профиля, к которому относится его проект, — даже если сейчас выбран другой. Название профиля можно поменять прямо в поле.</p>
     <div id="prof-cards" class="prof-cards"></div>
@@ -411,6 +424,7 @@
   <script src="../shared/tracking.js"></script>
   <script src="../shared/cuts.js"></script>
   <script src="../shared/layout.js"></script>
+  <script src="../shared/caption.js"></script>
   <script src="render.js"></script>
   <script src="app.js"></script>
 </body>

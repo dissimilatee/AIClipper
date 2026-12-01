@@ -1,4 +1,6 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Notification } = require('electron');
+// для проверки из исходников: отдельная папка данных, не мешающая установленной программе
+if (process.env.AICLIPPER_USERDATA && !app.isPackaged) app.setPath('userData', process.env.AICLIPPER_USERDATA);
 const { t: tr, setLang } = require('./shared/i18n');
 const path = require('path');
 const fs = require('fs');
@@ -281,6 +283,8 @@ handle('project:save', (dir, patch) => {
   if (patch.profile) p.profile = profiles.valid(patch.profile);
   projects.save(p);
   if (patch.words) projects.saveWords(p, patch.words);
+  // «подписи.md» рядом с клипами — всегда как в программе (хэштег стёрли — исчез и там)
+  if (patch.clips || patch.style) exporter.syncCaptions(p);
   return true;
 });
 
@@ -341,6 +345,24 @@ handle('publish:open', (platform, file, opts) => {
   const clipId = opts && opts.clipId;
   return publish.open(platform, file, opts, (type) => win && !win.isDestroyed() && win.webContents.send('publish-event', { platform, type, clipId }));
 });
+// Пакетная публикация: окно загрузки само проверяет подпись и время и нажимает «Запланировать».
+// Ответ — когда TikTok принял публикацию или когда что-то не сошлось (тогда окно остаётся открытым).
+handle('publish:auto', (platform, file, opts) => {
+  if (!file || !fs.existsSync(file)) throw new Error(tr('Файл клипа не найден — экспортируйте его заново'));
+  if (platform !== 'tt') throw new Error('unsupported');
+  return new Promise((resolve) => {
+    let settled = false;
+    const fin = (r) => {
+      if (settled) return;
+      settled = true;
+      resolve(r);
+    };
+    publish.open(platform, file, { ...opts, auto: true }, (type, data) => {
+      if (type === 'auto-done' || type === 'auto-failed') fin(data);
+      else if (type === 'closed') fin(data || { ok: false, note: tr('окно загрузки закрыли раньше, чем всё закончилось') });
+    });
+  });
+});
 // Профили: свои проекты и свой вход в площадки
 async function profilesInfo() {
   const s = settings.load();
@@ -380,6 +402,8 @@ handle('stats:refresh', async (id, pf) => {
   }
 });
 
+// клип поменяли, пока окно загрузки открыто (время, подпись) — окно подхватывает новое
+handle('publish:update', (clipId, patch) => publish.update(clipId, patch));
 handle('publish:browser', (platform, file, text, planned) => {
   if (text) require('electron').clipboard.writeText(text);
   publish.openInBrowser(platform, planned);
