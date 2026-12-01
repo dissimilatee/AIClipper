@@ -2901,8 +2901,15 @@ function stopBannerPlay(interrupted) {
 }
 // Субтитры при экспорте: на время каждой рекламы — пустой кадр, остальное сдвигается на её длину
 let blankPngP = null;
-const blankPng = () =>
-  (blankPngP = blankPngP || new OffscreenCanvas(ClipLayout.OUT_W, ClipLayout.OUT_H).convertToBlob({ type: 'image/png' }).then((b) => b.arrayBuffer()));
+const blankPng = () => {
+  if (!blankPngP) {
+    const cv = new OffscreenCanvas(ClipLayout.OUT_W, ClipLayout.OUT_H);
+    cv.getContext('2d'); // без контекста рисования convertToBlob не работает
+    blankPngP = cv.convertToBlob({ type: 'image/png' }).then((b) => b.arrayBuffer());
+    blankPngP.catch(() => (blankPngP = null));
+  }
+  return blankPngP;
+};
 async function withBannerGap(frames, list) {
   if (!list || !list.length || !frames.length) return frames;
   const blank = await blankPng();
