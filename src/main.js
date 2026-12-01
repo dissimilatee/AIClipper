@@ -143,6 +143,30 @@ handle('claude:connect', async () => {
   return { ...st, terminal: true };
 });
 
+// Исправить ослышки в субтитрах (Claude): scope 'clip' — один клип, 'clips' — все клипы проекта
+handle('ai:fixTranscript', async (dir, scope, clipId) => {
+  const s = settings.load();
+  const p = projects.load(dir);
+  const words = projects.loadWords(p);
+  if (!words) throw new Error(tr('Нет транскрипта'));
+  const clips = scope === 'clip' ? (p.clips || []).filter((c) => c.id === clipId) : p.clips || [];
+  if (!clips.length) throw new Error(tr('Нет клипов'));
+  const idx = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (String(w.t || '').trim() && clips.some((c) => w.e > c.start - 1 && w.s < c.end + 1)) idx.push(i);
+  }
+  const prof = (s.profiles || []).find((x) => x && x.id === (p.profile || 'p1'));
+  const camp = campaigns.forProject(p);
+  const fixes = await ai.fixTranscript({
+    project: p, words, indices: idx, settings: s, key: 'ai:' + dir,
+    vocab: (prof && prof.vocab) || '', campaignName: (camp && camp.name) || '',
+    onProgress: (pct) => send('ai:progress', { dir, pct, phase: 'fix' }),
+  });
+  for (const f of fixes) words[f.i].t = f.t;
+  if (fixes.length) projects.saveWords(p, words);
+  return { words, fixes, checked: idx.length };
+});
 handle('ai:clipAction', async (dir, clip, action) => {
   const s = settings.load();
   const p = projects.load(dir);

@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld('api', {
   deleteProject: (dir) => call('project:delete', dir),
   findClips: (dir, opts) => call('ai:findClips', dir, opts),
   clipAction: (dir, clip, action) => call('ai:clipAction', dir, clip, action),
+  fixTranscript: (dir, scope, clipId) => call('ai:fixTranscript', dir, scope, clipId),
   cancelAi: (dir) => call('export:cancel', 'ai:' + dir),
   claudeStatus: () => call('claude:status'),
   ensureFaces: (dir, start, end) => call('faces:ensure', dir, start, end),

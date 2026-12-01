@@ -48,6 +48,16 @@ const SegItem = z.object({
   emojis: ClipItem.shape.emojis,
 });
 const SegmentsSchema = z.object({ clips: z.array(SegItem) });
+const FixSchema = z.object({
+  fixes: z
+    .array(
+      z.object({
+        i: z.number().describe('Index of the word, exactly as given in the input'),
+        t: z.string().describe('Corrected word (keep attached punctuation). Empty string to remove a word that belongs to the previous fix.'),
+      })
+    )
+    .describe('Only the words that were clearly misheard; empty if everything is fine'),
+});
 const TitlesSchema = z.object({ titles: z.array(z.string()).describe('Exactly 3 new hook titles, best first') });
 // Правила кампании → чек-лист, который человек проверяет и утверждает.
 const num = (d) => z.number().nullable().describe(d + ' — null if the rules do not say');
@@ -263,7 +273,7 @@ function friendlyCliError(text) {
   return tr('Ошибка Claude: {msg}', { msg: t.slice(0, 500) });
 }
 
-async function askCli({ system, user, schema, settings, key }) {
+async function askCli({ system, user, schema, settings, key, effort = 'high' }) {
   const { claude } = bins();
   if (!claude) throw new Error(tr('Claude Code не установлен. Откройте Настройки → «Подключить Claude».'));
   // Убираем переменные API, чтобы запрос гарантированно шёл через подписку, а не через платный API.
@@ -275,7 +285,7 @@ async function askCli({ system, user, schema, settings, key }) {
   const args = [
     '-p', '--output-format', 'json', '--tools', '', '--no-session-persistence',
     '--setting-sources', '', '--strict-mcp-config',
-    '--model', settings.claudeModel || 'claude-opus-5-5', '--effort', 'high',
+    '--model', settings.claudeModel || 'claude-opus-5-5', '--effort', effort,
     '--system-prompt', system, '--json-schema', JSON.stringify(jsonSchema),
   ];
   const r = await run(claude, args, { key, env, input: user, cwd: os.tmpdir(), allowFail: true });
@@ -599,6 +609,45 @@ ${transcriptText(words, from, last ? Infinity : to + maxD + 30, L)}
   return out; // по порядку в видео
 }
 
+// ---------- Исправление ослышек в субтитрах ----------
+// Claude читает распознанный текст кусками и возвращает только явные ошибки распознавания (имена, игровые
+// и тематические слова, бессмыслица) — по номеру слова. Число слов и тайминги не меняются: два слова в одно —
+// исправление в первом и пустое второе; одно в два — оба в одной ячейке. Мат и стиль речи не трогаем.
+async function fixTranscript({ project, words, indices, settings, key, vocab = '', campaignName = '', onProgress = () => {} }) {
+  const CHUNK = 900;
+  const chunks = [];
+  for (let k = 0; k < indices.length; k += CHUNK) chunks.push(indices.slice(k, k + CHUNK));
+  const editor = LANG_NAMES[settings.uiLang] || 'Russian';
+  const system = `You proofread an automatic speech recognition (Whisper) transcript of a video (often a game stream or a podcast), word by word.
+Fix ONLY words that were clearly misheard: wrong names and nicknames, game terms, brands, numbers, or nonsense words that do not fit the context — use the video title, the vocabulary and the surrounding words to infer what was really said.
+Do NOT rephrase, do NOT fix grammar or style of live speech, do NOT censor or soften profanity, do NOT translate, do NOT add or remove punctuation except when it belongs to a word you fix. If unsure — leave the word as is.
+Return the index and the corrected word. To merge two misheard words into one, put the merged word in the first index and an empty string in the next. To split one word into two, put both words (with a space) in that one index.`;
+  const all = new Map();
+  for (let ci = 0; ci < chunks.length; ci++) {
+    const ids = chunks[ci];
+    const first = ids[0];
+    const ctx = words.slice(Math.max(0, first - 25), first).map((w) => w.t).join(' ');
+    const lines = ids.map((i) => `${i}: ${words[i].t}`).join('\n');
+    const user = `Video title: "${project.name}"${campaignName ? `\nCampaign: ${campaignName}` : ''}${vocab ? `\nVocabulary (names and terms that occur in this video): ${vocab}` : ''}
+${ctx ? `\nPreceding words (context only, do not fix): ${ctx}\n` : ''}
+Words to check (index: word):
+${lines}`;
+    const r = await ask({ system, user, schema: FixSchema, settings, key, effort: 'medium' });
+    const allowed = new Set(ids);
+    let n = 0;
+    for (const f of r.fixes || []) {
+      const i = Number(f.i);
+      const t = String(f.t ?? '').trim();
+      if (!allowed.has(i) || t.length > 60 || t === words[i].t) continue;
+      // защита от «переписывания»: не больше 15% слов куска
+      if (++n > Math.max(5, ids.length * 0.15)) break;
+      all.set(i, t);
+    }
+    onProgress(((ci + 1) / chunks.length) * 100);
+  }
+  return [...all.entries()].map(([i, t]) => ({ i, from: words[i].t, t }));
+}
+
 // ---------- Действия над одним клипом ----------
 
 async function clipAction({ project, words, clip, action, settings, key, campaign }) {
@@ -672,4 +721,4 @@ async function claudeStatus() {
   }
 }
 
-module.exports = { findClips, segmentVideo, clipAction, parseCampaign, buildSegments, claudeStatus, norm, loudness };
+module.exports = { findClips, segmentVideo, fixTranscript, clipAction, parseCampaign, buildSegments, claudeStatus, norm, loudness };

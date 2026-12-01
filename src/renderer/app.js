@@ -1413,6 +1413,72 @@ async function retranscribe() {
 }
 $('#btn-retranscribe').onclick = retranscribe;
 
+// Исправить ослышки (Claude): только явные ошибки распознавания, по номерам слов — тайминги не меняются.
+// Можно вернуть как было (последние исправления помним до закрытия проекта).
+let fixUndo = null;
+async function fixTranscriptAI(scope) {
+  const p = state.project;
+  const c = curClip();
+  if (!p || (scope === 'clip' && !c)) return;
+  await flushSave();
+  const before = p.words.map((w) => w.t);
+  const btns = [$('#btn-fix-clip'), $('#btn-fix-all')];
+  btns.forEach((b) => (b.disabled = true));
+  $('#fix-result').textContent = '';
+  try {
+    const r = await Tasks.run(
+      scope === 'clip' ? tr('Исправление ослышек: «{t}»', { t: c.title || '' }) : tr('Исправление ослышек: все клипы ({n})', { n: p.clips.length }),
+      () => api.fixTranscript(p.dir, scope, c && c.id),
+      { key: 'fix:' + p.dir, est: scope === 'clip' ? 30 : 30 + p.clips.length * 8, stallMs: 6 * 60000, kill: () => api.cancelKey('ai:' + p.dir), cancel: () => api.cancelKey('ai:' + p.dir) }
+    );
+    if (state.project !== p) return;
+    if (!r.fixes.length) {
+      $('#fix-result').textContent = tr('Проверено слов: {n}. Ослышек не найдено.', { n: r.checked });
+      toast(tr('Ослышек не найдено'), 'ok');
+      return;
+    }
+    fixUndo = { dir: p.dir, before };
+    p.words = r.words;
+    // файлы клипов с исправленными словами больше не совпадают с субтитрами
+    for (const f of r.fixes) {
+      const w = p.words[f.i];
+      for (const cl of p.clips) if (cl.exportedPath && w && w.e > cl.start && w.s < cl.end) cl.exportedPath = null;
+    }
+    state.wordsVersion = (state.wordsVersion || 0) + 1;
+    groupsCache.key = '';
+    changeVersion++;
+    kickFrame();
+    renderTranscript();
+    renderClipList();
+    scheduleSave();
+    const ex = r.fixes.slice(0, 6).map((f) => `«${f.from}» → «${f.t || '∅'}»`).join(', ');
+    $('#fix-result').innerHTML = `${esc(tr('Исправлено слов: {n} из {m}.', { n: r.fixes.length, m: r.checked }))} ${esc(ex)}${r.fixes.length > 6 ? ' …' : ''} <button id="fix-undo" class="ghost tiny">${esc(tr('Вернуть как было'))}</button>`;
+    $('#fix-undo').onclick = undoFixes;
+    toast(tr('Исправлено ослышек: {n}', { n: r.fixes.length }), 'ok', { label: tr('Вернуть как было'), fn: undoFixes });
+  } catch (e) {
+    if (!e.reported && !e.cancelled) toast(e.message, 'err');
+  } finally {
+    btns.forEach((b) => (b.disabled = false));
+  }
+}
+function undoFixes() {
+  const p = state.project;
+  if (!fixUndo || !p || fixUndo.dir !== p.dir) return;
+  fixUndo.before.forEach((t, i) => {
+    if (p.words[i]) p.words[i].t = t;
+  });
+  fixUndo = null;
+  state.wordsVersion = (state.wordsVersion || 0) + 1;
+  groupsCache.key = '';
+  changeVersion++;
+  kickFrame();
+  renderTranscript();
+  api.saveProject(p.dir, { words: p.words, clips: p.clips }).catch((er) => toast(er.message, 'err'));
+  $('#fix-result').textContent = tr('Исправления отменены — текст как был.');
+}
+$('#btn-fix-clip').onclick = () => fixTranscriptAI('clip');
+$('#btn-fix-all').onclick = () => fixTranscriptAI('clips');
+
 function renderTranscript() {
   renderSubs();
   const c = curClip();
@@ -2177,7 +2243,17 @@ function setAiMode(m) {
 }
 $$('#ai-mode button').forEach((b) => (b.onclick = () => setAiMode(b.dataset.v)));
 api.onAiProgress(({ dir, pct, phase }) => {
-  const msg = phase === 'faces' ? tr('подбираю кадр 9:16 (лица)… {p}%', { p: Math.round(pct) }) : tr('ИИ нарезает всё видео на законченные куски… {p}%', { p: Math.round(pct) });
+  const msg =
+    phase === 'faces'
+      ? tr('подбираю кадр 9:16 (лица)… {p}%', { p: Math.round(pct) })
+      : phase === 'fix'
+        ? tr('Claude проверяет субтитры… {p}%', { p: Math.round(pct) })
+        : tr('ИИ нарезает всё видео на законченные куски… {p}%', { p: Math.round(pct) });
+  if (phase === 'fix') {
+    const tf = Tasks.get('fix:' + dir);
+    if (tf) tf.update(pct, msg);
+    return;
+  }
   const tk = Tasks.get('ai:' + dir);
   // лица — последние 10% задачи
   if (tk) tk.update(phase === 'faces' ? 90 + pct / 10 : Math.min(90, pct * 0.9), msg);
