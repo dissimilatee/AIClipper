@@ -319,9 +319,59 @@ async function scheduleTikTok(wc, planIso) {
 // Если что-то не сходится — ничего не нажимаем и возвращаем причину.
 // AICLIPPER_DRYRUN=1 — всё то же самое, но без нажатия (для проверки).
 const DONE_TEXT = /^(Post now|Опублікувати зараз|Опубликовать сейчас|Schedule|Запланувати|Запланировать)$/i;
-let clicked = false; // для сообщения об ошибке: нажата ли уже кнопка публикации
-async function submitTikTok(wc, fill, planIso, setState) {
-  clicked = false;
+// Проверки TikTok после загрузки: «Перевірка авторських прав на музику» (~30 с) и «Проста перевірка
+// контенту» (~10 мин). У каждой несколько заготовленных состояний, видимое — с data-show="true"
+// (у проверки музыки — просто видимое). Возвращает { state, text }:
+// checking — идёт; ok — всё прошло; warn — «обмежений доступ»; error — «Щось пішло не так»;
+// unavailable — лимит проверок / функция недоступна (проверить нельзя).
+const CHECKS_JS = `(() => {
+  const res = [...document.querySelectorAll('.status-result')].filter((e) => /status-(check|success|ready|error|warn)/.test(e.className));
+  const shown = res.filter((e) => e.getAttribute('data-show') === 'true' || (!e.hasAttribute('data-show') && e.offsetParent !== null));
+  const items = shown.map((e) => ({ cls: e.className, text: e.innerText.replace(/\\s+/g, ' ').trim() }));
+  if (!items.length) return { state: 'none', items };
+  const has = (re) => items.find((x) => re.test(x.cls));
+  const t = (x) => x.text.slice(0, 140);
+  if (has(/status-check/)) return { state: 'checking', text: t(has(/status-check/)), items };
+  if (has(/status-warn/)) return { state: 'warn', text: t(has(/status-warn/)), items };
+  if (has(/status-error/)) return { state: 'error', text: t(has(/status-error/)), items };
+  const ready = items.find((x) => /status-ready/.test(x.cls));
+  if (ready && /(ліміт|лимит|limit|недоступн|unavailable|not available)/i.test(ready.text)) return { state: 'unavailable', text: t(ready), items };
+  if (ready) return { state: 'checking', text: t(ready), items }; // ещё не началась
+  return { state: 'ok', items };
+})()`;
+async function waitChecks(wc, setState) {
+  let retried = false;
+  const t0 = Date.now();
+  let lastNote = 0;
+  while (Date.now() - t0 < 15 * 60000) {
+    if (wc.isDestroyed()) return { ok: false, note: tr('окно закрыто') };
+    const r = await wc.executeJavaScript(CHECKS_JS).catch(() => ({ state: 'checking' }));
+    if (r.state === 'ok' || (r.state === 'none' && Date.now() - t0 > 20000)) return { ok: true };
+    if (r.state === 'unavailable') return { ok: true, note: tr('проверка TikTok недоступна ({t}) — планирую без неё', { t: r.text }) };
+    if (r.state === 'warn') return { ok: false, note: tr('TikTok предупредил: {t} — не планирую, проверьте ролик', { t: r.text }) };
+    if (r.state === 'error') {
+      if (retried) return { ok: false, note: tr('проверка TikTok не прошла: {t}', { t: r.text }) };
+      retried = true;
+      // «Повторити» в блоке с ошибкой
+      await wc.executeJavaScript(
+        `(() => { const e = [...document.querySelectorAll('.status-result.status-error')].find((x) => x.getAttribute('data-show') === 'true' || x.offsetParent !== null); const b = e && [...e.querySelectorAll('button, a, span')].find((x) => /^(Повторити|Повторить|Retry|Try again)$/i.test(x.textContent.trim())); if (b) b.click(); return Boolean(b); })()`
+      );
+      await sleep(3000);
+      continue;
+    }
+    if (Date.now() - lastNote > 10000) {
+      const mins = Math.floor((Date.now() - t0) / 60000);
+      setState(tr('жду проверку TikTok ({m} мин): {t}', { m: mins, t: r.text || '…' }));
+      lastNote = Date.now();
+    }
+    await sleep(3000);
+  }
+  return { ok: false, note: tr('проверка TikTok не закончилась за 15 минут — не планирую') };
+}
+
+// ctx.clicked — нажата ли уже кнопка публикации (у каждого окна свой: очередь идёт в несколько окон)
+async function submitTikTok(wc, fill, planIso, setState, ctx = {}) {
+  ctx.clicked = false;
   const btnState = () =>
     wc.executeJavaScript(`(() => {
       const b = document.querySelector('[data-e2e=post_video_button]');
@@ -340,6 +390,10 @@ async function submitTikTok(wc, fill, planIso, setState) {
     await sleep(1000);
   }
   if (!b || b.off) return { ok: false, note: tr('TikTok не дал нажать кнопку публикации (видео не догрузилось за 10 минут)') };
+  // 1б) проверки TikTok (авторские права, «Проста перевірка контенту») — дождаться, пока пройдут
+  const chk = await waitChecks(wc, setState);
+  if (!chk.ok) return chk;
+  if (chk.note) setState(chk.note);
   // 2) подпись на странице = подпись в программе
   const want = (fill && fill.lines ? fill.lines : []).join('\n');
   if (!want || !ClipCaption.same(await readText(wc, SEL.tt), want)) {
@@ -358,7 +412,7 @@ async function submitTikTok(wc, fill, planIso, setState) {
   if (process.env.AICLIPPER_DRYRUN) return { ok: true, dry: true, note: tr('проверка: всё готово, кнопку «{b}» не нажимаю', { b: b.text }) };
   // 4) нажать и дождаться, что TikTok принял публикацию
   await wc.executeJavaScript(TIKTOK_FILL + '; true');
-  clicked = true;
+  ctx.clicked = true;
   // с этого момента публикация могла уйти: ошибки дальше — «проверьте», а не «не получилось»,
   // чтобы повторный запуск не выложил ролик второй раз
   try {
@@ -570,10 +624,11 @@ function open(platform, file, opts = {}, onEvent = () => {}) {
         if (opts.auto) {
           // пакетная публикация: проверить всё ещё раз, нажать «Запланировать», закрыть окно
           let res;
+          const ctx = {};
           try {
-            res = platform === 'tt' ? await submitTikTok(wc, opts.fill, opts.plan, setState) : { ok: false, note: 'unsupported' };
+            res = platform === 'tt' ? await submitTikTok(wc, opts.fill, opts.plan, setState, ctx) : { ok: false, note: 'unsupported' };
           } catch (e) {
-            res = { ok: false, unsure: clicked, note: (clicked ? tr('после нажатия: ') : '') + e.message };
+            res = { ok: false, unsure: ctx.clicked, note: (ctx.clicked ? tr('после нажатия: ') : '') + e.message };
           }
           setState(res.note, res.ok);
           autoResult = res;

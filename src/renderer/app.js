@@ -2563,10 +2563,15 @@ async function startAutoPlan() {
   $('#plan-run-stop').disabled = false;
   renderAutoRun();
   let fails = 0;
-  for (const row of go) {
+  // до 3 клипов одновременно: каждый ждёт проверку контента TikTok (~10 минут)
+  const queue = [...go];
+  const worker = async () => {
+   while (queue.length) {
+    const row = queue.shift();
     if (autoRun.stop) {
       row.state = 'skip';
       row.note = tr('остановлено');
+      renderAutoRun();
       continue;
     }
     // клип могли поправить, пока шла очередь: берём текущее состояние и проверяем заново
@@ -2631,7 +2636,10 @@ async function startAutoPlan() {
     }
     renderAutoRun();
     renderClipList();
-  }
+   }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+
   autoRun.running = false;
   renderAutoRun();
   renderPlanTable();

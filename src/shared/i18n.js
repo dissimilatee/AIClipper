@@ -794,6 +794,12 @@
     "Посередине, если не длиннее, с": ["Посередині, якщо не довший, с", "In the middle if not longer than, s"],
     "Иначе первый на, с": ["Інакше перший на, с", "Otherwise first at, s"],
     "и дальше каждые, с": ["і далі кожні, с", "then every, s"],
+    // 1.8.4: ожидание проверок TikTok
+    "проверка TikTok недоступна ({t}) — планирую без неё": ["перевірка TikTok недоступна ({t}) — планую без неї", "TikTok check unavailable ({t}) — scheduling without it"],
+    "TikTok предупредил: {t} — не планирую, проверьте ролик": ["TikTok попередив: {t} — не планую, перевірте ролик", "TikTok warned: {t} — not scheduling, check the video"],
+    "проверка TikTok не прошла: {t}": ["перевірка TikTok не пройшла: {t}", "TikTok check failed: {t}"],
+    "жду проверку TikTok ({m} мин): {t}": ["чекаю перевірку TikTok ({m} хв): {t}", "waiting for TikTok check ({m} min): {t}"],
+    "проверка TikTok не закончилась за 15 минут — не планирую": ["перевірка TikTok не завершилася за 15 хвилин — не планую", "TikTok check didn’t finish in 15 minutes — not scheduling"],
   };
 
   let lang = 'ru';
