@@ -59,6 +59,8 @@ contextBridge.exposeInMainWorld('api', {
   getProfiles: () => call('profiles:get'),
   setActiveProfile: (id) => call('profiles:setActive', id),
   addProfile: (name) => call('profiles:add', name),
+  setProfileVocab: (id, vocab) => call('profiles:setVocab', id, vocab),
+  retranscribe: (dir) => call('project:retranscribe', dir),
   removeProfile: (id) => call('profiles:remove', id),
   renameProfile: (id, name) => call('profiles:rename', id, name),
   profileLogin: (id, pf) => call('profiles:login', id, pf),

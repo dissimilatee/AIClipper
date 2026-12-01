@@ -1378,6 +1378,41 @@ function applySubEdit(g, text) {
   toast(tr('Субтитр исправлен'), 'ok');
 }
 
+// Распознать речь заново: очищенный звук + подсказка (название видео, словарь профиля, кампания)
+async function retranscribe() {
+  const p = state.project;
+  if (!p) return;
+  if (!confirm(tr('Распознать речь заново? Текст субтитров заменится новым, ваши правки в субтитрах и вырезанные вручную слова сбросятся. Длится примерно как первое распознавание.'))) return;
+  await flushSave();
+  const btn = $('#btn-retranscribe');
+  btn.disabled = true;
+  try {
+    const r = await Tasks.run(tr('Распознавание речи «{n}»', { n: p.name }), () => api.retranscribe(p.dir), {
+      key: 'proc:' + p.dir,
+      stallMs: 8 * 60000,
+      kill: () => api.cancelProject(p.dir),
+      cancel: () => api.cancelProject(p.dir),
+    });
+    if (state.project !== p) return;
+    p.words = r.words;
+    for (const c of p.clips) {
+      const fresh = r.clips.find((x) => x.id === c.id);
+      if (fresh) delete c.wordCuts;
+    }
+    state.wordsVersion = (state.wordsVersion || 0) + 1;
+    groupsCache.key = '';
+    changeVersion++;
+    kickFrame();
+    renderTranscript();
+    toast(tr('Речь распознана заново: слов — {n}.', { n: r.words.length }), 'ok');
+  } catch (e) {
+    if (!e.reported && !e.cancelled) toast(e.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+$('#btn-retranscribe').onclick = retranscribe;
+
 function renderTranscript() {
   renderSubs();
   const c = curClip();
@@ -3684,6 +3719,8 @@ function renderProfiles() {
           ${pr.login[pf] ? `<button class="ghost tiny danger" data-logout>${tr('Выйти')}</button>` : ''}</span></div>`
         )
         .join('')}
+      <label class="field small prof-vocab">${tr('Словарь для распознавания речи — имена, игровые и тематические слова через запятую')}
+        <textarea rows="2" data-vocab placeholder="${esc(tr('например: Dota 2, керри, саппорт, рампага, Рошан, Мэсси'))}">${esc(pr.vocab || '')}</textarea></label>
     </div>`
     )
     .join('');
@@ -3694,6 +3731,11 @@ function renderProfiles() {
       if (!inp.value.trim()) inp.value = profById(id).name;
       profInfo = await api.renameProfile(id, inp.value);
       renderProfileBar();
+    };
+    const voc = $('[data-vocab]', card);
+    if (voc) voc.onchange = async () => {
+      profInfo = await api.setProfileVocab(id, voc.value);
+      toast(tr('Словарь сохранён — он поможет при следующем распознавании речи в этом профиле.'), 'ok');
     };
     const rm = $('[data-remove]', card);
     if (rm) rm.onclick = async () => {

@@ -356,3 +356,5 @@ input[type=date], input[type=datetime-local] { color-scheme: dark; }
 .plan-rnd { align-items: flex-end; border-top: 1px dashed var(--line); padding-top: 8px; margin-top: 6px; }
 .plan-rnd .field { width: auto; }
 .plan-rnd input[type=number] { width: 70px; }
+.prof-vocab { margin-top: 8px; }
+.prof-vocab textarea { font-size: 12px; }

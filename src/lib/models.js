@@ -7,7 +7,7 @@ const { app } = require('electron');
 
 const MODELS = [
   { file: 'ggml-large-v3-turbo-q5_0.bin', label: 'Large v3 Turbo (сжатая) — лучшее качество/скорость', sizeMb: 547 },
-  { file: 'ggml-large-v3-turbo.bin', label: 'Large v3 Turbo — максимум качества', sizeMb: 1620 },
+  { file: 'ggml-large-v3-turbo.bin', label: 'Large v3 Turbo (без сжатия) — немного точнее сжатой', sizeMb: 1620 },
   { file: 'ggml-small.bin', label: 'Small — быстрее, но хуже для русского', sizeMb: 466 },
   { file: 'ggml-base.bin', label: 'Base — самая быстрая, низкое качество', sizeMb: 142 },
 ];

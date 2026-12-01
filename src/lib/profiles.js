@@ -23,15 +23,15 @@ function list(s = settings.load()) {
   if (s.profilesCustom && saved.length) {
     return saved.map((p) => {
       const i = DEFAULT_IDS.indexOf(p.id);
-      return { id: p.id, name: String(p.name || '').trim() || (i >= 0 ? names[i] : tr('Профиль')) };
+      return { id: p.id, name: String(p.name || '').trim() || (i >= 0 ? names[i] : tr('Профиль')), vocab: String(p.vocab || '') };
     });
   }
   return DEFAULT_IDS.map((id, i) => {
     const p = saved.find((x) => x.id === id) || {};
-    return { id, name: String(p.name || '').trim() || names[i] };
+    return { id, name: String(p.name || '').trim() || names[i], vocab: String(p.vocab || '') };
   });
 }
-const saveList = (l) => settings.save({ profiles: l.map(({ id, name }) => ({ id, name })), profilesCustom: true });
+const saveList = (l) => settings.save({ profiles: l.map(({ id, name, vocab }) => ({ id, name, vocab: vocab || '' })), profilesCustom: true });
 
 function add(name) {
   const l = list();

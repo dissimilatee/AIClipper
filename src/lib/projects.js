@@ -206,6 +206,27 @@ async function extractAudio(project, emit) {
   return out;
 }
 
+// Подсказка для whisper: название видео + словарь профиля (имена, игровые и тематические слова) + кампания.
+// Whisper подстраивает под неё написание имён и терминов и ставит пунктуацию.
+// Подсказка — только если словарь профиля заполнен: на целом видео без словаря она почти ничего не даёт.
+function asrPrompt(project, settings) {
+  const prof = (settings.profiles || []).find((p) => p && p.id === (project.profile || 'p1'));
+  if (!prof || !String(prof.vocab || '').trim()) return '';
+  const parts = [];
+  const name = String(project.name || '').trim();
+  if (name && !/^(YouTube|source|video)$/i.test(name)) parts.push(name.replace(/\s+/g, ' ').slice(0, 160));
+  try {
+    const pr = (settings.profiles || []).find((p) => p && p.id === (project.profile || 'p1'));
+    if (pr && pr.vocab) parts.push(String(pr.vocab).replace(/\s+/g, ' ').trim());
+  } catch {}
+  try {
+    const c = require('./campaigns').forProject(project);
+    if (c && c.name) parts.push(c.name);
+  } catch {}
+  const text = parts.filter(Boolean).join('. ');
+  return text ? (text.length > 420 ? text.slice(0, 420) : text) + '.' : '';
+}
+
 async function transcribe(project, settings, emit) {
   const { whisper } = bins();
   if (!whisper) throw new Error(tr('Не найден whisper.cpp. Установите: brew install whisper-cpp'));
@@ -222,10 +243,15 @@ async function transcribe(project, settings, emit) {
   // DTW даёт точное время каждого токена — по нему ставим слова туда, где они реально звучат.
   const dtw = dtwPreset(modelPath);
   const threads = Math.max(4, Math.min(8, require('os').cpus().length - 2));
+  // Очистку звука (шумодав, фильтры) пробовали: на стримах она искажает слова — распознаём оригинал.
+  const input = wav;
+  const prompt = asrPrompt(project, settings);
+  emit('transcribe', 0, tr('Распознаю речь ({model})…', { model: path.basename(modelPath) }));
   await run(
     whisper,
-    ['-m', modelPath, '-f', wav, '-l', settings.language || 'auto', '-ml', '1', '-sow',
+    ['-m', modelPath, '-f', input, '-l', settings.language || 'auto', '-ml', '1', '-sow',
       ...(dtw ? ['-ojf', '-dtw', dtw, '-nfa'] : ['-oj']),
+      ...(prompt ? ['--prompt', prompt] : []),
       '-of', outBase, '-t', String(threads), '-pp'],
     {
       key: project.dir,
@@ -585,4 +611,4 @@ async function processProject(dir, settings, emit) {
   }
 }
 
-module.exports = { alignWords, displayTiming, dtwPreset, frameClips, create, load, save, listAll, processProject, loadWords, saveWords, loadPeaks, loadSilences, isUrl, detectSilences, refineWords };
+module.exports = { transcribe, asrPrompt, alignWords, displayTiming, dtwPreset, frameClips, create, load, save, listAll, processProject, loadWords, saveWords, loadPeaks, loadSilences, isUrl, detectSilences, refineWords };

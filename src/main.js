@@ -426,8 +426,25 @@ handle('profiles:setActive', (id) => {
 handle('profiles:rename', (id, name) => {
   const s = settings.load();
   const list = profiles.list(s).map((p) => (p.id === id ? { ...p, name: String(name || '').trim().slice(0, 40) } : p));
-  settings.save({ profiles: list.map(({ id: i, name: n }) => ({ id: i, name: n })), profilesCustom: Boolean(s.profilesCustom) });
+  settings.save({ profiles: list.map(({ id: i, name: n, vocab: v }) => ({ id: i, name: n, vocab: v || '' })), profilesCustom: Boolean(s.profilesCustom) });
   return profilesInfo();
+});
+// словарь профиля для распознавания речи: имена, игровые и тематические слова
+handle('profiles:setVocab', (id, vocab) => {
+  const s = settings.load();
+  const list = profiles.list(s).map((p) => (p.id === id ? { ...p, vocab: String(vocab || '').slice(0, 600) } : p));
+  settings.save({ profiles: list.map(({ id: i, name: n, vocab: v }) => ({ id: i, name: n, vocab: v || '' })), profilesCustom: Boolean(s.profilesCustom) });
+  return profilesInfo();
+});
+// Распознать речь заново (лучше качество): новый транскрипт; вырезанные вручную слова сбрасываются (их номера меняются)
+handle('project:retranscribe', async (dir) => {
+  const s = settings.load();
+  const p = projects.load(dir);
+  const emit = (stage, pct, message, extra = {}) => send('project:progress', { dir, stage, pct, message, overall: pct == null ? undefined : pct, ...extra });
+  const words = await projects.transcribe(p, s, emit);
+  for (const c of p.clips || []) delete c.wordCuts;
+  projects.save(p);
+  return { words: projects.loadWords(p), clips: p.clips };
 });
 handle('profiles:add', (name) => {
   const id = profiles.add(name);
