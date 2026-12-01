@@ -49,8 +49,8 @@
         <li data-stage="probe"><div class="st-name">Анализ видео</div><div class="bar"><i></i></div><div class="st-msg"></div></li>
         <li data-stage="audio"><div class="st-name">Извлечение звука</div><div class="bar"><i></i></div><div class="st-msg"></div></li>
         <li data-stage="transcribe"><div class="st-name">Распознавание речи</div><div class="bar"><i></i></div><div class="st-msg"></div></li>
-        <li data-stage="ai"><div class="st-name">Поиск лучших моментов (ИИ)</div><div class="bar"><i></i></div><div class="st-msg"></div></li>
-        <li data-stage="faces"><div class="st-name">Подбор кадра 9:16 (лица)</div><div class="bar"><i></i></div><div class="st-msg"></div></li>
+        <li data-stage="ai" class="hidden"><div class="st-name">Нарезка клипов</div><div class="bar"><i></i></div><div class="st-msg"></div></li>
+        <li data-stage="faces" class="hidden"><div class="st-name">Подбор кадра 9:16 (лица)</div><div class="bar"><i></i></div><div class="st-msg"></div></li>
       </ol>
       <div id="proc-live" class="proc-live hidden"><div class="small muted">Распознанный текст</div><p id="proc-text"></p></div>
       <div id="proc-error" class="error-box hidden"></div>
@@ -374,9 +374,9 @@
         </select>
       </label>
       <div class="grid3">
-        <label class="field">Клипов <input id="set-count" type="number" min="1" max="30" /></label>
-        <label class="field">Мин. длина, с <input id="set-min" type="number" min="5" max="59" /></label>
-        <label class="field">Макс. длина, с <input id="set-max" type="number" min="5" max="59" /></label>
+        <label class="field">Клипов <input id="set-count" type="number" min="1" max="100" /></label>
+        <label class="field">Мин. длина, с <input id="set-min" type="number" min="5" max="180" /></label>
+        <label class="field">Макс. длина, с <input id="set-max" type="number" min="5" max="180" /></label>
       </div>
       <p class="small muted">Лимиты длины: YouTube Shorts — до 3 мин, TikTok — до 10 мин. Лучше всего заходят 20–60 с.</p>
       <label class="chk"><input type="checkbox" id="set-loudnorm" /> Выравнивать громкость (−14 LUFS)</label>
@@ -399,13 +399,14 @@
       <div id="ai-mode" class="seg ai-mode"><button data-v="moments" class="on">Лучшие моменты</button><button data-v="whole">Всё видео целиком</button></div>
       <p id="ai-mode-note" class="small muted"></p>
       <div class="grid3">
-        <label class="field" id="ai-count-box">Клипов <input id="ai-count" type="number" min="1" max="30" /></label>
-        <label class="field">Мин. длина, с <input id="ai-min" type="number" min="5" max="59" /></label>
-        <label class="field">Макс. длина, с <input id="ai-max" type="number" min="5" max="59" /></label>
+        <label class="field" id="ai-count-box">Клипов <input id="ai-count" type="number" min="1" max="100" /></label>
+        <label class="field">Мин. длина, с <input id="ai-min" type="number" min="5" max="180" /></label>
+        <label class="field">Макс. длина, с <input id="ai-max" type="number" min="5" max="180" /></label>
       </div>
       <label class="field">Пожелания (необязательно)
         <textarea id="ai-hint" rows="3" placeholder="Например: только смешные моменты; моменты про деньги; без рекламы спонсора"></textarea>
       </label>
+      <p id="ai-camp-note" class="small muted"></p>
       <label class="chk" id="ai-append-box"><input type="checkbox" id="ai-append" checked /> Добавить к существующим (иначе заменить)</label>
       <div id="ai-status" class="small muted"></div>
       <div class="row gap end">

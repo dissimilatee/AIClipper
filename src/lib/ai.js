@@ -65,7 +65,15 @@ const CampaignSchema = z.object({
       .describe('Where on the vertical 9:16 video the banner must be; if the rules do not say, "top"'),
     widthPct: num('Banner width as a percentage of the video width (e.g. "banner must take 30% of the screen width" → 30)'),
     yPct: num('Exact vertical position of the banner centre as a percentage of the video height, only if the rules give one'),
-    timing: z.enum(['whole', 'range', 'last']).describe('"whole" — visible the whole clip; "range" — between "from" and "to" seconds; "last" — the last "lastSec" seconds'),
+    timing: z
+      .enum(['whole', 'range', 'last', 'byLength'])
+      .describe(
+        '"whole" — visible the whole clip; "range" — between "from" and "to" seconds; "last" — the last "lastSec" seconds; "byLength" — the moment depends on the length of the finished video (e.g. short videos: at the end; medium: in the middle; long: at 0:30 and then every minute) — then fill shortUnder, midUnder, firstAt, every'
+      ),
+    shortUnder: num('For "byLength": videos shorter than this many seconds get the banner at the end'),
+    midUnder: num('For "byLength": videos up to this many seconds get the banner exactly in the middle'),
+    firstAt: num('For "byLength": in longer videos the first banner starts at this second'),
+    every: num('For "byLength": then another banner every this many seconds'),
     from: num('Start second when timing is "range"'),
     to: num('End second when timing is "range"'),
     lastSec: num('How many final seconds when timing is "last"'),
@@ -169,7 +177,7 @@ WHAT A MOMENT IS: a short piece that is understandable without context and trigg
 - a strong reaction: "what?!", "no way", "it can't be", "did you see that?".
 Signs in the text: exclamations, repeats ("no-no-no"), talking to chat. The best moment is where loudness (🔊) and text coincide.
 
-LENGTH: 20–45 seconds, never more than 59. Shorter is better than longer — cut everything that does not hold attention.
+LENGTH: exactly within the range the editor gives in the request (minimum and maximum seconds). Inside that range cut everything that does not hold attention, but never go below the minimum.
 
 START: at the peak or at most 1 second before it. No lead-ins ("so", "let me show you", "okay chat"). If the moment needs context, the hook text gives it — not a minute of video.
 
@@ -332,22 +340,51 @@ function ask(opts) {
 
 const norm = (w) => String(w).toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 
-async function findClips({ project, words, settings, hint, count, minDuration, maxDuration, append, key, peaks, campaign }) {
-  const n = count || settings.clipCount || 10;
+// Длина клипов: то, что задал человек, в пределах правил кампании. Правила только ограничивают
+// (минимум не ниже, максимум не выше), а не заменяют выбор человека. Предел — 3 минуты (YouTube Shorts).
+const MAX_CLIP = 180;
+function lengthRange(settings, minDuration, maxDuration, campaign) {
   const cr = (campaign && campaign.checklist && campaign.checklist.clip) || {};
-  // длина по правилам кампании важнее общих настроек
-  let minD = cr.minSec || minDuration || settings.minDuration || 20;
-  let maxD = Math.min(59, cr.maxSec || maxDuration || settings.maxDuration || 45);
-  if (!(maxD > minD)) minD = Math.max(3, maxD - 5);
+  let minD = Number(minDuration || settings.minDuration || 20);
+  let maxD = Number(maxDuration || settings.maxDuration || 45);
+  if (cr.minSec) minD = Math.max(minD, cr.minSec);
+  if (cr.maxSec) maxD = Math.min(maxD, cr.maxSec);
+  maxD = Math.min(MAX_CLIP, maxD);
+  if (!(maxD > minD)) {
+    // выбор человека противоречит правилам — берём диапазон правил
+    minD = cr.minSec || Math.max(3, maxD - 5);
+    maxD = Math.min(MAX_CLIP, cr.maxSec || minD + 10);
+  }
+  return { minD, maxD };
+}
+// Подогнать клип под [minD, maxD]: конец — на конце предложения внутри диапазона, ближайшем к выбору ИИ.
+function fitLength(words, start, end, minD, maxD, duration) {
+  const iS = words.findIndex((w) => w.s >= start - 0.2);
+  if (iS < 0) return null;
+  const s0 = words[iS].s;
+  const want = Math.max(s0 + minD, Math.min(s0 + maxD, end));
+  let iE = -1;
+  for (let i = words.length - 1; i >= iS; i--) if (words[i].e <= want + 0.01) { iE = i; break; }
+  if (iE < iS) return null;
+  iE = naturalEnd(words, iE, s0 + minD, s0 + maxD);
+  // слов не хватило до минимума (конец видео) — берём сколько есть
+  const nextS = words[iE + 1] ? words[iE + 1].s - 0.03 : Infinity;
+  const e = Math.min(duration || Infinity, Math.max(words[iE].e, Math.min(words[iE].e + 0.35, nextS)));
+  return { start: Math.max(0, Math.round((s0 - 0.15) * 100) / 100), end: Math.round(e * 100) / 100 };
+}
+
+async function findClips({ project, words, settings, hint, count, minDuration, maxDuration, append, key, peaks, campaign, round = 0, already = [] }) {
+  const n = count || settings.clipCount || 10;
+  const { minD, maxD } = lengthRange(settings, minDuration, maxDuration, campaign);
   const L = loudness(peaks);
   const quiet = loudWithoutWords(L, words);
-  const existing = append ? project.clips || [] : [];
+  const existing = [...(append ? project.clips || [] : []), ...already];
   const existingText = existing.length
     ? `\n\nThese clips already exist — do not repeat or overlap them:\n${existing.map((c) => `- ${fmt(c.start)}–${fmt(c.end)}: ${c.title}`).join('\n')}`
     : '';
   const user = `Video: "${project.name}", duration ${fmt(project.duration)} s.
 
-Consider 25–30 candidates, rate them and return up to ${n} best clips with an average rating of 7 or higher, without overlaps. Each clip must be between ${minD} and ${maxD} seconds long (never more than 59). If the video doesn't have ${n} strong moments, return fewer — quality over quantity. Sort by rating, best first.${
+Return EXACTLY ${n} clips without overlaps — the ${n} best moments of the video, even if some of them are weaker (rate them honestly). Each clip must be between ${minD} and ${maxD} seconds long — not shorter, not longer: extend a short moment with what happens right before/after it, and end on a finished sentence. Sort by rating, best first.${
     hint ? `\n\nExtra instructions from the editor: ${hint}` : ''
   }${existingText}
 
@@ -360,18 +397,16 @@ ${transcriptText(words, 0, Infinity, L)}
     const v = [c.scores.emotion, c.scores.context, c.scores.watch, c.scores.share].map((x) => Math.max(1, Math.min(10, Number(x) || 1)));
     return v.reduce((a, b) => a + b, 0) / v.length;
   };
-  // по правилам берём только среднюю оценку от 7; если таких нет совсем — три лучших
-  let picked = parsed.clips.map((c) => ({ ...c, avg: avg(c) })).sort((a, b) => b.avg - a.avg);
-  const good = picked.filter((c) => c.avg >= 7);
-  picked = good.length ? good : picked.slice(0, 3);
+  // берём столько, сколько просил человек — лучшие первыми
+  const picked = parsed.clips.map((c) => ({ ...c, avg: avg(c) })).sort((a, b) => b.avg - a.avg);
   const clips = [];
   const taken = [...existing.map((c) => [c.start, c.end])];
   for (const c of picked) {
     if (clips.length >= n) break;
-    let snapped = snap(c.start, c.end, words, project.duration);
-    if (!snapped) continue;
-    if (snapped.end - snapped.start > 59) snapped = snap(snapped.start, snapped.start + Math.min(maxD, 59), words, project.duration) || snapped;
-    if (snapped.end - snapped.start > 60) continue;
+    const sn = snap(c.start, c.end, words, project.duration);
+    // длина строго в выбранных пределах, конец — на законченной фразе
+    const snapped = sn && fitLength(words, sn.start, sn.end, minD, maxD, project.duration);
+    if (!snapped || snapped.end - snapped.start < Math.min(minD, 5)) continue;
     // клипы не должны пересекаться по времени
     if (taken.some(([a, b]) => snapped.start < b - 0.2 && snapped.end > a + 0.2)) continue;
     taken.push([snapped.start, snapped.end]);
@@ -401,8 +436,13 @@ ${transcriptText(words, 0, Infinity, L)}
       cutLevel: 'normal',
     });
   }
+  // не хватило (пересечения, обрезки) — просим ещё, до двух раз
+  if (clips.length < n && round < 2) {
+    const more = await findClips({ project, words, settings, hint, count: n - clips.length, minDuration, maxDuration, append: false, key, peaks, campaign, round: round + 1, already: [...already, ...clips] });
+    clips.push(...more);
+  }
   clips.sort((a, b) => b.score - a.score);
-  return append ? [...existing, ...clips] : clips;
+  return append ? [...(project.clips || []), ...clips] : clips;
 }
 
 // ---------- Всё видео целиком ----------
@@ -475,11 +515,9 @@ function naturalStart(words, iStart, nonBefore) {
   return iStart;
 }
 
-async function segmentVideo({ project, words, settings, hint, minDuration, maxDuration, key, peaks, campaign, onProgress = () => {} }) {
-  const cr = (campaign && campaign.checklist && campaign.checklist.clip) || {};
-  let minD = cr.minSec || minDuration || settings.minDuration || 20;
-  const maxD = Math.min(59, cr.maxSec || maxDuration || settings.maxDuration || 45);
-  if (!(maxD > minD)) minD = Math.max(3, maxD - 5);
+async function segmentVideo({ project, words, settings, hint, count, minDuration, maxDuration, key, peaks, campaign, onProgress = () => {} }) {
+  const { minD, maxD } = lengthRange(settings, minDuration, maxDuration, campaign);
+  const maxClips = Number(count) > 0 ? Number(count) : Infinity; // «Клипов» — сколько нарезать с начала видео
   if (!words || !words.length) throw new Error(tr('Нет транскрипта'));
   const L = loudness(peaks);
   const total = Math.min(project.duration || Infinity, words[words.length - 1].e + 1);
@@ -492,7 +530,7 @@ Each clip must be a complete, self-contained piece: it starts at the beginning o
   const out = [];
   let from = Math.max(0, words[0].s - 0.2);
   let guard = 0;
-  while (from < total - Math.min(minD, 8) && guard++ < 200) {
+  while (from < total - Math.min(minD, 8) && guard++ < 200 && out.length < maxClips) {
     const to = Math.min(total, from + CH);
     const last = to >= total - 1;
     onProgress(Math.min(99, ((from - words[0].s) / Math.max(1, total - words[0].s)) * 100));
@@ -518,12 +556,13 @@ ${transcriptText(words, from, last ? Infinity : to + maxD + 30, L)}
       for (let i = words.length - 1; i >= 0; i--) if (words[i].e <= sn.end) { iE = i; break; }
       if (iS < 0 || iE < iS) continue;
       iS = naturalStart(words, iS, prevEnd);
-      iE = naturalEnd(words, iE, words[iS].s + minD * 0.8, words[iS].s + maxD);
+      iE = naturalEnd(words, iE, words[iS].s + minD, words[iS].s + maxD);
       const start = Math.max(prevEnd, Math.round((words[iS].s - 0.15) * 100) / 100);
       // запас после последнего слова — но не на следующее слово (иначе следующий клип начнётся без него)
       const nextS = words[iE + 1] ? words[iE + 1].s - 0.03 : Infinity;
       const end = Math.min(project.duration || Infinity, Math.round(Math.max(words[iE].e, Math.min(words[iE].e + 0.35, nextS)) * 100) / 100);
-      if (end - start < Math.min(minD, 8) || end - start > 60) continue;
+      if (out.length >= maxClips) break;
+      if (end - start < Math.min(minD, 8) || end - start > maxD + 5) continue;
       const titles = c.titles.map((t) => t.trim()).filter(Boolean).slice(0, 3);
       out.push({
         id: Math.random().toString(36).slice(2, 10),

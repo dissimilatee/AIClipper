@@ -569,23 +569,11 @@ async function processProject(dir, settings, emit) {
       emit('audio', 100, tr('Звук извлечён'));
     }
     emit('transcribe', 100, tr('Распознано слов: {n}', { n: words.length }));
-    if (!project.clips.length) {
-      // правила кампании (если проект к ней привязан) — для нарезки
-      const campaign = require('./campaigns').forProject(project);
-      if (project.cutMode === 'whole') {
-        emit('ai', 3, tr('ИИ нарезает всё видео на законченные куски…'));
-        project.clips = await ai.segmentVideo({
-          project, words, settings, key: project.dir, peaks: loadPeaks(project), campaign,
-          onProgress: (pct) => emit('ai', Math.max(3, pct), tr('ИИ нарезает всё видео на законченные куски… {p}%', { p: Math.round(pct) })),
-        });
-      } else {
-        emit('ai', 5, tr('ИИ читает транскрипт и ищет лучшие моменты…'));
-        project.clips = await ai.findClips({ project, words, settings, key: project.dir, peaks: loadPeaks(project), campaign });
-      }
-      emit('ai', 100, tr('Найдено клипов: {n}', { n: project.clips.length }));
-    }
-    await frameClips(project, (pct) => emit('faces', pct, tr('Ищу лица и подбираю кадр 9:16…')));
-    emit('faces', 100, tr('Кадр подобран'));
+    // Клипы здесь не режутся: человек открывает проект и сам выбирает режим, количество и длину
+    // («Найти клипы ИИ» откроется само). Тогда же подбирается кадр 9:16.
+    emit('ai', 100, project.clips.length ? tr('Найдено клипов: {n}', { n: project.clips.length }) : tr('Клипы нарежете в проекте'));
+    if (project.clips.length) await frameClips(project, (pct) => emit('faces', pct, tr('Ищу лица и подбираю кадр 9:16…')));
+    emit('faces', 100, project.clips.length ? tr('Кадр подобран') : tr('Кадр подберётся после нарезки'));
     project.status = 'ready';
     save(project);
     return project;

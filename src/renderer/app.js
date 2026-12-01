@@ -434,7 +434,9 @@ function openEditor(p) {
   syncPostedFromStats();
   state.campaign = null;
   loadProjectCampaign().catch((e) => toast(e.message, 'err'));
-  if (state.settings && !state.settings.tourDone) setTimeout(startTour, 700);
+  // видео распознано, клипов ещё нет — сразу предлагаем нарезку: режим, сколько клипов, какой длины
+  if (!p.clips.length && p.status === 'ready') setTimeout(() => state.project === p && !p.clips.length && $('#btn-ai').click(), 500);
+  else if (state.settings && !state.settings.tourDone) setTimeout(startTour, 700);
 }
 
 // Монтаж клипа (какие куски остаются после вырезания пауз) — кэшируется по параметрам клипа.
@@ -1755,7 +1757,7 @@ async function exportClips(clips) {
       if (fix) groupsCache.key = '';
       const sig = overlaySig(c);
       const frames = await R.renderOverlayFrames(c, p.words, p.style, p);
-      return { id, fix, sig, frames: await withBannerGap(frames, insertFor(getTimeline(c).duration)) };
+      return { id, fix, sig, frames: await withBannerGap(frames, insertsFor(getTimeline(c).duration)) };
     };
     let prep = prepare(ids[0]).catch(() => null);
     for (curIdx = 0; curIdx < ids.length; curIdx++) {
@@ -1837,8 +1839,10 @@ $('#btn-ai').onclick = () => {
   const s = state.settings;
   $('#ai-count').value = s.clipCount;
   const cr = (state.campaign && state.campaign.checklist && state.campaign.checklist.clip) || {};
-  $('#ai-min').value = cr.minSec || s.minDuration;
-  $('#ai-max').value = Math.min(59, cr.maxSec || s.maxDuration);
+  // свои настройки; правила кампании только ограничивают (минимум не ниже, максимум не выше)
+  $('#ai-min').value = Math.max(s.minDuration || 20, cr.minSec || 0);
+  $('#ai-max').value = cr.maxSec ? Math.min(s.maxDuration || 45, cr.maxSec) : s.maxDuration;
+  $('#ai-camp-note').textContent = cr.minSec || cr.maxSec ? tr('Правила кампании: длина {a}–{b} с.', { a: cr.minSec || '…', b: cr.maxSec || '…' }) : '';
   $('#ai-status').textContent = '';
   $('#ai-run').disabled = false;
   $('#ai-append').checked = state.project.clips.length > 0;
@@ -1850,12 +1854,11 @@ function setAiMode(m) {
   aiMode = m === 'whole' ? 'whole' : 'moments';
   $$('#ai-mode button').forEach((b) => b.classList.toggle('on', b.dataset.v === aiMode));
   const whole = aiMode === 'whole';
-  $('#ai-count-box').classList.toggle('hidden', whole);
   $('#ai-append-box').classList.toggle('hidden', whole);
   $('#ai-run').textContent = whole ? tr('Нарезать всё видео') : tr('Найти');
   $('#ai-mode-note').textContent = whole
-    ? tr('Всё видео режется подряд на клипы нужной длины. ИИ ставит границы по смыслу: клип начинается с начала фразы и заканчивается, когда фраза договорена. Текущие клипы заменятся. Длинное видео — несколько минут.')
-    : tr('ИИ выбирает только самые яркие моменты: реакции, смешное, неожиданное.');
+    ? tr('Видео режется подряд с начала на указанное число клипов нужной длины. ИИ ставит границы по смыслу: клип начинается с начала фразы и заканчивается, когда фраза договорена. Если видео короче, клипов будет меньше. Текущие клипы заменятся.')
+    : tr('ИИ выбирает указанное число самых ярких моментов нужной длины: реакции, смешное, неожиданное.');
 }
 $$('#ai-mode button').forEach((b) => (b.onclick = () => setAiMode(b.dataset.v)));
 api.onAiProgress(({ dir, pct }) => {
@@ -1873,7 +1876,7 @@ $('#ai-run').onclick = async () => {
   try {
     await api.saveProject(p.dir, { clips: p.clips, style: p.style });
     const minD = Number($('#ai-min').value);
-    const maxD = Math.min(59, Number($('#ai-max').value));
+    const maxD = Math.min(180, Number($('#ai-max').value));
     if (!(maxD > minD)) throw new Error(tr('Максимальная длина должна быть больше минимальной'));
     if (aiMode === 'whole' && p.clips.length && !confirm(tr('Нарезать всё видео заново? Текущие клипы ({n}) заменятся.', { n: p.clips.length }))) {
       $('#ai-run').disabled = false;
@@ -1889,13 +1892,19 @@ $('#ai-run').onclick = async () => {
       append: aiMode === 'whole' ? false : $('#ai-append').checked,
     });
     p.cutMode = aiMode;
+    // запомнить выбор для следующих раз
+    const want = Number($('#ai-count').value);
+    state.settings = { ...state.settings, clipCount: want, minDuration: minD, maxDuration: maxD, cutMode: aiMode };
+    api.setSettings({ clipCount: want, minDuration: minD, maxDuration: maxD, cutMode: aiMode }).catch(() => {});
     const before = new Set(p.clips.map((c) => c.id));
     p.clips = clips;
     const fresh = clips.find((c) => !before.has(c.id));
     renderClipList();
     selectClip(fresh?.id || clips[0]?.id || null);
     $('#modal-ai').classList.add('hidden');
-    toast(tr('Найдено новых клипов: {n}', { n: clips.filter((c) => !before.has(c.id)).length }), 'ok');
+    const got = clips.filter((c) => !before.has(c.id)).length;
+    if (got < want) toast(tr('Нарезано клипов: {n} из {m} — {why}', { n: got, m: want, why: aiMode === 'whole' ? tr('видео закончилось раньше') : tr('в видео не нашлось столько отдельных моментов такой длины') }), 'err');
+    else toast(tr('Нарезано клипов: {n}', { n: got }), 'ok');
   } catch (e) {
     $('#ai-status').textContent = e.message;
     $('#ai-run').disabled = false;
@@ -2045,7 +2054,7 @@ $('#set-save').onclick = async () => {
     language: $('#set-lang').value,
     clipCount: Math.max(1, Math.min(30, Number($('#set-count').value) || 10)),
     minDuration: Math.max(5, Math.min(58, Number($('#set-min').value) || 20)),
-    maxDuration: Math.max(6, Math.min(59, Number($('#set-max').value) || 45)),
+    maxDuration: Math.max(6, Math.min(180, Number($('#set-max').value) || 45)),
     loudnorm: $('#set-loudnorm').checked,
     checkUpdates: $('#set-updates').checked,
     outputDir: $('#set-dir').value,
@@ -2813,7 +2822,7 @@ function drawBanner(ctx, W, H, t, duration) {
   if (!c || !c.banner || !bannerMedia.ready || !bannerMedia.el) return;
   const cfg = bannerCfg();
   const el = bannerMedia.el;
-  if (ClipLayout.bannerInsert(cfg, c.banner, duration)) {
+  if (ClipLayout.bannerInserts(cfg, c.banner, duration).length) {
     if (!bannerPlay.active) return;
     const box = ClipLayout.bannerBox(cfg, c.banner.w, c.banner.h);
     ctx.drawImage(el, (box.x * W) / ClipLayout.OUT_W, (box.y * H) / ClipLayout.OUT_H, (box.w * W) / ClipLayout.OUT_W, (box.h * H) / ClipLayout.OUT_H);
@@ -2840,27 +2849,31 @@ function drawBanner(ctx, W, H, t, duration) {
   ctx.drawImage(el, box.x * kx, box.y * ky, box.w * kx, box.h * ky);
 }
 // ---- видеобаннер «Пауза» в превью: клип замирает, баннер играет со звуком, потом клип продолжается ----
-const bannerPlay = { active: false, clipId: null, doneAt: null, at: 0 };
-const insertFor = (duration) => {
+// Вставок может быть несколько (расписание «по длине ролика»): каждая играет один раз за проход.
+const bannerPlay = { active: false, clipId: null, done: new Set(), at: 0 };
+const insertsFor = (duration) => {
   const b = state.campaign && state.campaign.banner;
-  return b ? ClipLayout.bannerInsert(bannerCfg(), b, duration) : null;
+  return b ? ClipLayout.bannerInserts(bannerCfg(), b, duration) : [];
 };
 function checkBannerInsert(c, tl) {
-  const ins = insertFor(tl.duration);
+  const list = insertsFor(tl.duration);
   const el = bannerMedia.el;
-  if (!ins || !bannerMedia.ready || !el || el.tagName !== 'VIDEO') return;
+  if (!list.length || !bannerMedia.ready || !el || el.tagName !== 'VIDEO') return;
   const t = tl.toOut(video.currentTime, true);
   if (bannerPlay.clipId !== c.id) {
     if (bannerPlay.active) stopBannerPlay(true);
     bannerPlay.clipId = c.id;
-    bannerPlay.doneAt = null;
+    bannerPlay.done = new Set();
   }
-  if (t < ins.at - 0.3) bannerPlay.doneAt = null; // перемотали назад — реклама покажется снова
+  // перемотали назад — реклама на этих отметках покажется снова
+  for (const x of list) if (t < x.at - 0.3) bannerPlay.done.delete(x.at);
   if (bannerPlay.active) {
     if (!video.paused) stopBannerPlay(true); // снова нажали «пуск» — реклама прерывается
     return;
   }
-  if (!video.paused && bannerPlay.doneAt == null && t >= ins.at - 0.04) startBannerPlay(ins);
+  if (video.paused) return;
+  const next = list.find((x) => !bannerPlay.done.has(x.at) && t >= x.at - 0.04 && t < x.at + 1);
+  if (next) startBannerPlay(next);
 }
 function startBannerPlay(ins) {
   const el = bannerMedia.el;
@@ -2877,7 +2890,7 @@ function startBannerPlay(ins) {
 function stopBannerPlay(interrupted) {
   const el = bannerMedia.el;
   bannerPlay.active = false;
-  bannerPlay.doneAt = bannerPlay.at;
+  bannerPlay.done.add(bannerPlay.at);
   if (el) {
     el.onended = null;
     el.pause();
@@ -2886,28 +2899,32 @@ function stopBannerPlay(interrupted) {
   if (!interrupted) video.play().catch(() => {});
   kickFrame();
 }
-// Субтитры при экспорте: на время рекламы — пустой кадр, остальное сдвигается на её длину
+// Субтитры при экспорте: на время каждой рекламы — пустой кадр, остальное сдвигается на её длину
 let blankPngP = null;
 const blankPng = () =>
   (blankPngP = blankPngP || new OffscreenCanvas(ClipLayout.OUT_W, ClipLayout.OUT_H).convertToBlob({ type: 'image/png' }).then((b) => b.arrayBuffer()));
-async function withBannerGap(frames, ins) {
-  if (!ins || !frames.length) return frames;
+async function withBannerGap(frames, list) {
+  if (!list || !list.length || !frames.length) return frames;
   const blank = await blankPng();
+  const pts = list.map((x) => x.at);
   const out = [];
   let acc = 0;
-  let done = false;
+  let k = 0;
   for (const f of frames) {
-    if (!done && acc + f.dur > ins.at - 1e-6) {
-      const a = ins.at - acc;
+    let pos = acc;
+    let rest = f.dur;
+    while (k < pts.length && pts[k] < pos + rest - 1e-6) {
+      const a = Math.max(0, pts[k] - pos);
       if (a > 0.001) out.push({ png: f.png, dur: a });
-      out.push({ png: blank, dur: ins.len });
-      const b = f.dur - Math.max(0, a);
-      if (b > 0.001) out.push({ png: f.png, dur: b });
-      done = true;
-    } else out.push(f);
+      out.push({ png: blank, dur: list[k].len });
+      pos += a;
+      rest -= a;
+      k++;
+    }
+    if (rest > 0.001) out.push({ png: f.png, dur: rest });
     acc += f.dur;
   }
-  if (!done) out.push({ png: blank, dur: ins.len });
+  for (; k < pts.length; k++) out.push({ png: blank, dur: list[k].len });
   return out;
 }
 
@@ -2921,8 +2938,7 @@ function campaignIssues(c, { forPost = false } = {}) {
   if (!camp.banner) out.push(tr('у кампании нет баннера'));
   const k = camp.checklist && camp.checklist.clip;
   const baseLen = getTimeline(c).duration;
-  const insL = insertFor(baseLen);
-  const len = baseLen + (insL ? insL.len : 0);
+  const len = baseLen + insertsFor(baseLen).reduce((n, x) => n + x.len, 0);
   if (k && k.minSec && len < k.minSec - 0.5) out.push(tr('клип короче, чем требует кампания ({a} с < {b} с)', { a: Math.round(len), b: k.minSec }));
   if (k && k.maxSec && len > k.maxSec + 0.5) out.push(tr('клип длиннее, чем разрешает кампания ({a} с > {b} с)', { a: Math.round(len), b: k.maxSec }));
   const pfs = (camp.checklist && camp.checklist.platforms) || [];
@@ -2938,7 +2954,7 @@ const campaignKey = () => {
 
 // ---- вкладка «Кампания» ----
 const CP_POS = { top: 'вверху', center: 'по центру', bottom: 'внизу', 'top-left': 'вверху слева', 'top-right': 'вверху справа', 'bottom-left': 'внизу слева', 'bottom-right': 'внизу справа' };
-const CP_TIMING = { whole: 'весь клип', range: 'с … по … секунду', last: 'последние … секунд' };
+const CP_TIMING = { whole: 'весь клип', range: 'с … по … секунду', last: 'последние … секунд', byLength: 'по длине ролика: в конце / посередине / каждую минуту' };
 function renderCampaignTab() {
   const p = state.project;
   if (!p) return;
@@ -2979,7 +2995,7 @@ function renderBannerOpts() {
     ${b.kind === 'video' ? `<label class="field small">${esc(tr('Как показывать видеобаннер'))} <select id="bo-mode">
       <option value="insert" ${b.mode !== 'overlay' ? 'selected' : ''}>${esc(tr('Пауза: клип замирает, баннер играет со звуком'))}</option>
       <option value="overlay" ${b.mode === 'overlay' ? 'selected' : ''}>${esc(tr('Поверх клипа: без звука, по кругу'))}</option></select></label>
-      ${b.mode !== 'overlay' ? `<label class="field small">${esc(tr('На какой секунде клипа вставить'))} <input type="number" id="bo-at" min="0" step="0.5" value="${b.insertAt ?? ''}" placeholder="${esc(tr('по правилам: {s} с', { s: ins ? (ins.at >= 30 ? tr('в конце') : ins.at) : 3 }))}"></label>
+      ${b.mode !== 'overlay' ? `<label class="field small">${esc(tr('На какой секунде клипа вставить'))} <input type="number" id="bo-at" min="0" step="0.5" value="${b.insertAt ?? ''}" placeholder="${esc(bannerCfg().timing === 'byLength' ? tr('по длине ролика (по правилам)') : tr('по правилам: {s} с', { s: ins ? (ins.at >= 30 ? tr('в конце') : ins.at) : 3 }))}"></label>
       <p class="small muted">${esc(tr('Ролик станет длиннее на {s} с. Субтитры на время рекламы скрываются.', { s: Math.round(b.duration * 10) / 10 }))}${b.hasAudio ? '' : ' ' + esc(tr('У баннера нет звука.'))}</p>` : ''}` : ''}`;
   const save = async (patch) => {
     try {
@@ -3022,7 +3038,7 @@ function renderChecklist() {
       <div class="row gap"><label class="field small">${esc(tr('Где'))} <select data-k="banner.position" data-t="str">${opts(CP_POS, bn.position || 'top')}</select></label>
       ${num('banner.widthPct', 'Ширина, % кадра', 'min="10" max="100"')}${num('banner.yPct', 'Высота центра, % (необяз.)', 'min="0" max="100"')}</div>
       <div class="row gap"><label class="field small">${esc(tr('Когда'))} <select data-k="banner.timing" data-t="str">${opts(CP_TIMING, bn.timing || 'whole')}</select></label>
-      ${bn.timing === 'range' ? num('banner.from', 'с, с', 'min="0"') + num('banner.to', 'по, с', 'min="0"') : ''}${bn.timing === 'last' ? num('banner.lastSec', 'последние, с', 'min="1"') : ''}
+      ${bn.timing === 'range' ? num('banner.from', 'с, с', 'min="0"') + num('banner.to', 'по, с', 'min="0"') : ''}${bn.timing === 'last' ? num('banner.lastSec', 'последние, с', 'min="1"') : ''}${bn.timing === 'byLength' ? num('banner.shortUnder', 'В конце, если ролик короче, с', 'min="1" placeholder="30"') + num('banner.midUnder', 'Посередине, если не длиннее, с', 'min="1" placeholder="60"') + num('banner.firstAt', 'Иначе первый на, с', 'min="0" placeholder="30"') + num('banner.every', 'и дальше каждые, с', 'min="10" placeholder="60"') : ''}
       ${num('banner.minSeconds', 'Минимум на экране, с', 'min="0"')}</div>
       ${lines('banner.notes', 'Другие требования к баннеру')}</div>
     <div class="cp-sec"><b>${esc(tr('Описание поста'))}</b>

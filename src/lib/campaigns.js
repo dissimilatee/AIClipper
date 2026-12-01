@@ -218,6 +218,28 @@ async function setBannerFile(id, file) {
   return save({ ...c, banner: b });
 }
 
+// Баннеры, загруженные до 1.8, не знают про хромакей, звук и режим «Пауза» — досчитываем один раз
+const migrating = {};
+async function ensureBannerMeta(id) {
+  const c = get(id);
+  if (!c || !c.banner || (c.banner.chroma && typeof c.banner.hasAudio === 'boolean' && c.banner.mode)) return c;
+  if (!migrating[id]) {
+    migrating[id] = (async () => {
+      const b = { ...c.banner };
+      const src = b.path;
+      delete b.path;
+      delete b.previewPath;
+      if (typeof b.hasAudio !== 'boolean') b.hasAudio = b.kind === 'video' ? await hasAudioStream(src) : false;
+      if (!b.chroma) b.chroma = b.alpha ? { on: false } : await detectChroma(src, b.kind);
+      if (!b.mode) b.mode = b.kind === 'video' ? 'insert' : 'overlay';
+      if (!('insertAt' in b)) b.insertAt = null;
+      b.preview = await makePreview(id, b);
+      return save({ ...c, banner: b });
+    })().finally(() => delete migrating[id]);
+  }
+  return migrating[id];
+}
+
 // Настройки показа баннера: хромакей, режим (пауза / поверх видео), секунда вставки
 async function setBannerOptions(id, patch) {
   const c = get(id);
@@ -243,4 +265,4 @@ async function setBannerOptions(id, patch) {
 // Кампания проекта (если привязана и существует)
 const forProject = (project) => (project && project.campaign ? get(project.campaign) : null);
 
-module.exports = { list, get, create, update, remove, setRulesFile, setBannerFile, setBannerOptions, forProject, RULE_EXT, IMAGE_EXT, VIDEO_EXT };
+module.exports = { list, get, create, update, remove, setRulesFile, setBannerFile, setBannerOptions, ensureBannerMeta, forProject, RULE_EXT, IMAGE_EXT, VIDEO_EXT };

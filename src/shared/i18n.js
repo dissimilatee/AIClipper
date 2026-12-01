@@ -777,6 +777,23 @@
     "Субтитры клипа": ["Субтитри кліпу", "Clip subtitles"],
     "Каждая строка — один субтитр на экране. Исправьте текст и нажмите Enter (или просто уйдите из поля) — превью обновится сразу. Время показа слов сохраняется. Стёрли строку целиком — она пропадёт из субтитров, а звук останется.": ["Кожен рядок — один субтитр на екрані. Виправте текст і натисніть Enter (або просто вийдіть з поля) — превʼю оновиться одразу. Час показу слів зберігається. Стерли рядок повністю — він зникне із субтитрів, а звук залишиться.", "Each line is one on-screen subtitle. Fix the text and press Enter (or just leave the field) — the preview updates at once. Word timing is kept. Clear a line completely and it disappears from the subtitles while the audio stays."],
     "Текст речи по словам": ["Текст мовлення по словах", "Speech text word by word"],
+    // 1.8.1: точное число и длина клипов, баннер по длине ролика
+    "Правила кампании: длина {a}–{b} с.": ["Правила кампанії: довжина {a}–{b} с.", "Campaign rules: length {a}–{b} s."],
+    "Видео режется подряд с начала на указанное число клипов нужной длины. ИИ ставит границы по смыслу: клип начинается с начала фразы и заканчивается, когда фраза договорена. Если видео короче, клипов будет меньше. Текущие клипы заменятся.": ["Відео ріжеться підряд з початку на вказану кількість кліпів потрібної довжини. ШІ ставить межі за змістом: кліп починається з початку фрази й закінчується, коли фразу договорено. Якщо відео коротше, кліпів буде менше. Поточні кліпи буде замінено.", "The video is cut from the start into the given number of consecutive clips of the chosen length. AI sets the boundaries by meaning: a clip starts at the beginning of a phrase and ends when the phrase is finished. If the video is shorter, there will be fewer clips. Current clips will be replaced."],
+    "ИИ выбирает указанное число самых ярких моментов нужной длины: реакции, смешное, неожиданное.": ["ШІ вибирає вказану кількість найяскравіших моментів потрібної довжини: реакції, смішне, несподіване.", "AI picks the given number of the most striking moments of the chosen length: reactions, funny, unexpected."],
+    "Нарезано клипов: {n} из {m} — {why}": ["Нарізано кліпів: {n} з {m} — {why}", "Clips cut: {n} of {m} — {why}"],
+    "видео закончилось раньше": ["відео закінчилося раніше", "the video ended earlier"],
+    "в видео не нашлось столько отдельных моментов такой длины": ["у відео не знайшлося стільки окремих моментів такої довжини", "the video doesn’t have that many separate moments of this length"],
+    "Нарезано клипов: {n}": ["Нарізано кліпів: {n}", "Clips cut: {n}"],
+    "по длине ролика (по правилам)": ["за довжиною ролика (за правилами)", "by video length (per the rules)"],
+    "Нарезка клипов": ["Нарізка кліпів", "Cutting clips"],
+    "Клипы нарежете в проекте": ["Кліпи наріжете в проєкті", "You’ll cut clips in the project"],
+    "Кадр подберётся после нарезки": ["Кадр підбереться після нарізки", "Framing happens after cutting"],
+    "по длине ролика: в конце / посередине / каждую минуту": ["за довжиною ролика: у кінці / посередині / щохвилини", "by video length: at the end / in the middle / every minute"],
+    "В конце, если ролик короче, с": ["У кінці, якщо ролик коротший, с", "At the end if shorter than, s"],
+    "Посередине, если не длиннее, с": ["Посередині, якщо не довший, с", "In the middle if not longer than, s"],
+    "Иначе первый на, с": ["Інакше перший на, с", "Otherwise first at, s"],
+    "и дальше каждые, с": ["і далі кожні, с", "then every, s"],
   };
 
   let lang = 'ru';

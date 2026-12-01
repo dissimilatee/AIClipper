@@ -199,22 +199,44 @@ async function exportClip({ project, clip, index, frames, settings, key, words, 
     const hasBannerFile = Boolean(banner && banner.path && fs.existsSync(banner.path));
     const box = hasBannerFile && Layout.bannerBox(banner.cfg, banner.w, banner.h);
     // видеобаннер «Пауза»: клип замирает, баннер играет целиком со звуком, потом клип продолжается
-    const ins = box && Layout.bannerInsert(banner.cfg, banner, duration);
-    const win = box && (ins ? [ins.at, ins.at + ins.len] : Layout.bannerWindow(banner.cfg, duration));
-    const withBanner = Boolean(box && win);
-    const total = duration + (ins ? ins.len : 0);
+    const inserts = box ? Layout.bannerInserts(banner.cfg, banner, duration) : [];
+    // окна показа баннера в ГОТОВОМ ролике: при «Паузе» — каждая вставка, иначе — одно окно поверх видео
+    const wins = box ? (inserts.length ? inserts.map((x) => [x.outAt, x.outAt + x.len]) : [Layout.bannerWindow(banner.cfg, duration)].filter(Boolean)) : [];
+    const withBanner = Boolean(box && wins.length);
+    const total = duration + inserts.reduce((n, x) => n + x.len, 0);
     const vEnd = withBanner ? '[pre]' : '[v]';
     graph += ';[base]format=yuv420p[b0]';
     let vCur = '[b0]';
-    if (ins) {
-      const T = ins.at.toFixed(3);
-      const B = ins.len.toFixed(3);
-      if (ins.at <= 0.05) graph += `;${vCur}tpad=start_mode=clone:start_duration=${B}[bfz]`;
-      else if (ins.at >= duration - 0.05) graph += `;${vCur}tpad=stop_mode=clone:stop_duration=${B}[bfz]`;
-      else
-        graph +=
-          `;${vCur}split[fa][fb];[fa]trim=end=${T},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=${B}[fa2]` +
-          `;[fb]trim=start=${T},setpts=PTS-STARTPTS[fb2];[fa2][fb2]concat=n=2:v=1:a=0[bfz]`;
+    // куски клипа между вставками: [0,T1], [T1,T2] … [Tk,D]; после каждого куска (кроме последнего) кадр
+    // замирает на длину баннера. Пустой кусок (вставка на 0 с) — замирание переносится в начало следующего.
+    const pieces = [];
+    if (inserts.length) {
+      const cuts = [0, ...inserts.map((x) => x.at), duration];
+      let carry = 0;
+      for (let i = 0; i + 1 < cuts.length; i++) {
+        const a = cuts[i];
+        const b = cuts[i + 1];
+        const padAfter = i < inserts.length ? inserts[i].len : 0;
+        if (b - a < 0.04) {
+          if (i < inserts.length) carry += padAfter;
+          continue;
+        }
+        pieces.push({ a, b, before: carry, after: padAfter });
+        carry = 0;
+      }
+      // всё съели вставки в самом конце — замирание после последнего непустого куска
+      if (carry && pieces.length) pieces[pieces.length - 1].after += carry;
+    }
+    if (pieces.length) {
+      const n = pieces.length;
+      graph += `;${vCur}split=${n}${pieces.map((_, i) => `[vs${i}]`).join('')}`;
+      pieces.forEach((pc, i) => {
+        const pads = [pc.before ? `tpad=start_mode=clone:start_duration=${pc.before.toFixed(3)}` : '', pc.after ? `tpad=stop_mode=clone:stop_duration=${pc.after.toFixed(3)}` : '']
+          .filter(Boolean)
+          .join(',');
+        graph += `;[vs${i}]trim=start=${pc.a.toFixed(3)}:end=${pc.b.toFixed(3)},setpts=PTS-STARTPTS${pads ? ',' + pads : ''}[vp${i}]`;
+      });
+      graph += `;${pieces.map((_, i) => `[vp${i}]`).join('')}concat=n=${n}:v=1:a=0[bfz]`;
       vCur = '[bfz]';
     }
     // субтитры (кадры оверлея уже с пустым местом на время баннера — см. renderer)
@@ -232,7 +254,8 @@ async function exportClip({ project, clip, index, frames, settings, key, words, 
         else {
           // WEBM с прозрачностью: встроенный декодер VP8/VP9 теряет альфа-канал — нужен libvpx
           const dec = banner.alpha && banner.codec === 'vp9' ? ['-c:v', 'libvpx-vp9'] : banner.alpha && banner.codec === 'vp8' ? ['-c:v', 'libvpx'] : [];
-          a.push(...(ins ? [] : ['-stream_loop', '-1']), ...dec, '-i', banner.path);
+          if (inserts.length) for (let k = 0; k < inserts.length; k++) a.push(...dec, '-i', banner.path);
+          else a.push('-stream_loop', '-1', ...dec, '-i', banner.path);
         }
       }
       return a;
@@ -240,29 +263,39 @@ async function exportClip({ project, clip, index, frames, settings, key, words, 
     const bannerIndex = 1 + (hasOverlay ? 1 : 0) + (filler ? 1 : 0);
     if (withBanner) {
       // зелёный фон баннера (хромакей) вырезается
-      const ck = banner.chroma && banner.chroma.on ? `chromakey=${banner.chroma.color || '0x00FF00'}:${Number(banner.chroma.similarity) || 0.2}:${Number(banner.chroma.blend) || 0.08},` : '';
-      graph +=
-        `;[${bannerIndex}:v]${ck}scale=${box.w}:${box.h}:flags=lanczos,format=rgba,setpts=PTS-STARTPTS+${win[0].toFixed(3)}/TB[bn]` +
-        `;[pre][bn]overlay=${box.x}:${box.y}:enable='between(t,${win[0].toFixed(3)},${win[1].toFixed(3)})':eof_action=pass,format=yuv420p[v]`;
+      const ck = banner.chroma && banner.chroma.on ? `chromakey=${banner.chroma.color || '0x00FF00'}:${Number(banner.chroma.similarity) || 0.22}:${Number(banner.chroma.blend) || 0.08},` : '';
+      const layers = inserts.length ? wins.map((w, k) => ({ idx: bannerIndex + k, w })) : [{ idx: bannerIndex, w: wins[0] }];
+      let cur = '[pre]';
+      layers.forEach((L, k) => {
+        const outLab = k === layers.length - 1 ? '[vb]' : `[vbn${k}]`;
+        graph +=
+          `;[${L.idx}:v]${ck}scale=${box.w}:${box.h}:flags=lanczos,format=rgba,setpts=PTS-STARTPTS+${L.w[0].toFixed(3)}/TB[bn${k}]` +
+          `;${cur}[bn${k}]overlay=${box.x}:${box.y}:enable='between(t,${L.w[0].toFixed(3)},${L.w[1].toFixed(3)})':eof_action=pass${outLab}`;
+        cur = outLab;
+      });
+      graph += ';[vb]format=yuv420p[v]';
     }
     // звук: на время баннера звук клипа глушится, играет звук баннера
-    if (ins) {
-      const T = ins.at.toFixed(3);
-      const B = ins.len.toFixed(3);
+    if (inserts.length) {
       if (!aLab) {
         graph += `;aevalsrc=0:c=stereo:s=48000:d=${duration.toFixed(3)}[asil]`;
         aLab = '[asil]';
       }
       graph += `;${aLab}aresample=48000,aformat=channel_layouts=stereo[am]`;
-      if (ins.at <= 0.05) graph += `;[am]adelay=${Math.round(ins.len * 1000)}:all=1[ains]`;
-      else if (ins.at >= duration - 0.05) graph += `;[am]apad=pad_dur=${B}[ains]`;
-      else
-        graph +=
-          `;[am]asplit[aa][ab];[aa]atrim=end=${T},asetpts=PTS-STARTPTS,apad=pad_dur=${B}[aa2]` +
-          `;[ab]atrim=start=${T},asetpts=PTS-STARTPTS[ab2];[aa2][ab2]concat=n=2:v=0:a=1[ains]`;
+      const n = pieces.length;
+      graph += `;[am]asplit=${n}${pieces.map((_, i) => `[as${i}]`).join('')}`;
+      pieces.forEach((pc, i) => {
+        const pre = pc.before ? `,adelay=${Math.round(pc.before * 1000)}:all=1` : '';
+        const post = pc.after ? `,apad=pad_dur=${pc.after.toFixed(3)}` : '';
+        graph += `;[as${i}]atrim=start=${pc.a.toFixed(3)}:end=${pc.b.toFixed(3)},asetpts=PTS-STARTPTS${pre}${post}[ap${i}]`;
+      });
+      graph += `;${pieces.map((_, i) => `[ap${i}]`).join('')}concat=n=${n}:v=0:a=1[ains]`;
       aLab = '[ains]';
       if (banner.hasAudio) {
-        graph += `;[${bannerIndex}:a]aresample=48000,aformat=channel_layouts=stereo,adelay=${Math.round(ins.at * 1000)}:all=1[bna];[ains][bna]amix=inputs=2:duration=first:normalize=0[amix]`;
+        inserts.forEach((x, k) => {
+          graph += `;[${bannerIndex + k}:a]aresample=48000,aformat=channel_layouts=stereo,adelay=${Math.round(x.outAt * 1000)}:all=1[bna${k}]`;
+        });
+        graph += `;${aLab}${inserts.map((_, k) => `[bna${k}]`).join('')}amix=inputs=${inserts.length + 1}:duration=first:normalize=0[amix]`;
         aLab = '[amix]';
       }
     }

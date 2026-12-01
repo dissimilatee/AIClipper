@@ -189,6 +189,10 @@
     if (cfg.timing === 'range') {
       a = Math.max(0, Number(cfg.from) || 0);
       b = Number(cfg.to) > a ? Math.min(duration, Number(cfg.to)) : duration;
+    } else if (cfg.timing === 'byLength') {
+      const m = byLengthMarks(cfg, duration, 0)[0];
+      a = Math.max(0, Math.min(duration, m ?? 0));
+      b = Math.min(duration, a + (Number(cfg.minSeconds) || 5));
     } else if (cfg.timing === 'last') {
       const n = Number(cfg.lastSec) > 0 ? Number(cfg.lastSec) : duration;
       a = Math.max(0, duration - n);
@@ -200,22 +204,51 @@
     return a < b ? [a, b] : null;
   }
 
-  // Режим видеобаннера «Пауза»: в секунду at клип замирает на кадре, его звук глушится, баннер играет
-  // целиком со своим звуком (len секунд), потом клип продолжается. Готовый ролик длиннее на len.
-  // banner — файл баннера кампании (kind, duration, mode, insertAt), cfg — баннер из правил.
-  function bannerInsert(cfg, banner, duration) {
-    if (!banner || banner.kind !== 'video' || !(banner.duration > 0)) return null;
-    const mode = banner.mode || 'insert';
-    if (mode !== 'insert') return null;
-    let at;
-    if (Number.isFinite(banner.insertAt)) at = banner.insertAt;
-    else if (cfg && Number.isFinite(cfg.insertAt)) at = cfg.insertAt;
-    else if (cfg && cfg.timing === 'range' && Number.isFinite(cfg.from)) at = cfg.from;
-    else if (cfg && cfg.timing === 'last') at = duration;
-    else at = Math.min(3, duration);
-    at = Math.max(0, Math.min(duration, at));
-    return { at, len: banner.duration };
+  // Расписание «по длине ролика» (как у Multicast): длина считается по ГОТОВОМУ ролику вместе с баннерами.
+  // Короче shortUnder — баннер в конце; до midUnder — ровно посередине; длиннее — на firstAt и дальше
+  // каждые every секунд, пока ролик доходит до отметки. Возвращает секунды ГОТОВОГО ролика.
+  function byLengthMarks(cfg, D, B) {
+    const shortUnder = Number(cfg.shortUnder) > 0 ? Number(cfg.shortUnder) : 30;
+    const midUnder = Number(cfg.midUnder) > 0 ? Number(cfg.midUnder) : 60;
+    const firstAt = Number(cfg.firstAt) >= 0 && cfg.firstAt !== null ? Number(cfg.firstAt) : 30;
+    const every = Number(cfg.every) > 0 ? Number(cfg.every) : 60;
+    const F = D + B;
+    if (F < shortUnder) return [D]; // в конце: заканчивается вместе с роликом
+    if (F <= midUnder) return [F / 2];
+    const marks = [];
+    for (let m = firstAt; marks.length < 50; m += every) {
+      // отметка m в готовом ролике = секунда клипа m − (сколько баннеров уже вставлено) × B
+      if (m - marks.length * B >= D) break;
+      marks.push(m);
+    }
+    return marks;
   }
 
-  return { OUT_W, OUT_H, compute, cropRect, streamGeom, fillerOffset, STREAM_DEFAULTS, bannerBox, bannerWindow, bannerInsert };
+  // Видеобаннер «Пауза»: в каждую из секунд клип замирает на кадре, его звук глушится, баннер играет
+  // целиком со своим звуком (len секунд), потом клип продолжается. Готовый ролик длиннее на len × вставок.
+  // Возвращает [{ at, len, outAt }]: at — секунда клипа, outAt — секунда готового ролика.
+  // banner — файл баннера кампании (kind, duration, mode, insertAt), cfg — баннер из правил.
+  function bannerInserts(cfg, banner, duration) {
+    if (!banner || banner.kind !== 'video' || !(banner.duration > 0)) return [];
+    if ((banner.mode || 'insert') !== 'insert') return [];
+    const B = banner.duration;
+    let outMarks;
+    if (Number.isFinite(banner.insertAt)) outMarks = [banner.insertAt];
+    else if (cfg && cfg.timing === 'byLength') outMarks = byLengthMarks(cfg, duration, B);
+    else if (cfg && Number.isFinite(cfg.insertAt)) outMarks = [cfg.insertAt];
+    else if (cfg && cfg.timing === 'range' && Number.isFinite(cfg.from)) outMarks = [cfg.from];
+    else if (cfg && cfg.timing === 'last') outMarks = [duration];
+    else outMarks = [Math.min(3, duration)];
+    const out = [];
+    for (const m of outMarks.sort((a, b) => a - b)) {
+      const at = Math.max(0, Math.min(duration, m - out.length * B));
+      if (out.length && at < out[out.length - 1].at + 0.05) continue;
+      out.push({ at, len: B, outAt: at + out.length * B });
+    }
+    return out;
+  }
+  // совместимость: первая вставка или null
+  const bannerInsert = (cfg, banner, duration) => bannerInserts(cfg, banner, duration)[0] || null;
+
+  return { OUT_W, OUT_H, compute, cropRect, streamGeom, fillerOffset, STREAM_DEFAULTS, bannerBox, bannerWindow, bannerInsert, bannerInserts, byLengthMarks };
 });

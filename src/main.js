@@ -334,7 +334,7 @@ handle('ai:findClips', async (dir, opts) => {
 handle('export:clip', async ({ dir, clip, index, frames, key, style }) => {
   const s = settings.load();
   const p = projects.load(dir);
-  const camp = campaigns.forProject(p);
+  const camp = p.campaign ? await campaigns.ensureBannerMeta(p.campaign) : null;
   const banner =
     camp && camp.banner && camp.banner.path
       ? { ...camp.banner, cfg: (camp.checklist && camp.checklist.banner) || { position: 'top', widthPct: 60, timing: 'whole' } }
@@ -417,7 +417,7 @@ handle('profiles:logout', async (id, pf) => {
 });
 // ---------- кампании ----------
 handle('campaigns:list', () => ({ list: campaigns.list(), active: settings.load().activeCampaign || null }));
-handle('campaigns:get', (id) => campaigns.get(id));
+handle('campaigns:get', (id) => campaigns.ensureBannerMeta(id));
 handle('campaigns:create', (name) => campaigns.create(name));
 handle('campaigns:update', (id, patch) => campaigns.update(id, patch));
 handle('campaigns:setActive', (id) => {
