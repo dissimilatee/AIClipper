@@ -434,9 +434,8 @@
       <span class="small">🎲 Случайное время:</span>
       <label class="field small">Время с <input id="plan-rnd-from" type="time" step="300" value="09:00" /></label>
       <label class="field small">по <input id="plan-rnd-to" type="time" step="300" value="23:00" /></label>
-      <label class="field small">интервал не меньше, ч <input id="plan-rnd-gap" type="number" min="2" max="12" step="0.5" value="2" /></label>
-      <label class="field small">не больше в день <input id="plan-rnd-max" type="number" min="1" max="12" value="5" /></label>
-      <button id="plan-rnd" class="ghost small">🎲 Случайное время для выбранных</button>
+      <label class="field small">интервал не меньше, ч <input id="plan-rnd-gap" type="number" min="0" max="24" step="0.25" value="2" /></label>
+      <button id="plan-rnd" class="ghost small">🎲 Случайное время на выбранную дату</button>
     </div>
     <div class="report-wrap"><table class="report" id="plan-table"></table></div>
     <div id="plan-run" class="plan-run hidden"><div class="row gap"><b id="plan-run-title"></b><span class="grow"></span><button id="plan-run-stop" class="ghost small">Остановить после текущего</button><button id="plan-run-stopnow" class="danger small">⏹ Остановить сейчас</button></div>

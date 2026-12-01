@@ -2708,8 +2708,7 @@ function openPlan() {
   const rnd = (state.settings && state.settings.planRandom) || {};
   if (rnd.from) $('#plan-rnd-from').value = rnd.from;
   if (rnd.to) $('#plan-rnd-to').value = rnd.to;
-  if (rnd.gap) $('#plan-rnd-gap').value = Math.max(2, rnd.gap);
-  if (rnd.max) $('#plan-rnd-max').value = rnd.max;
+  if (rnd.gap != null) $('#plan-rnd-gap').value = rnd.gap;
   // по умолчанию отмечены готовые и ещё не выложенные клипы — без времени или с временем в будущем,
   // чтобы после смены времени в «Во сколько выкладывать» «Распределить» сразу переставило и их
   // (раньше клипы с уже поставленным временем не отмечались и оставались на старом времени)
@@ -2752,9 +2751,10 @@ function makePlan() {
   planChanged();
   toast(tr('Запланировано клипов: {n}', { n: clips.length }), 'ok');
 }
-// Случайное время: выбранные клипы раскладываются по дням начиная с «Первого дня», в окне «с … до …»,
-// между любыми двумя публикациями (и с уже запланированными клипами) — не меньше интервала (минимум 2 часа),
-// не больше N в день. Время кратно 5 минутам (шаг TikTok); прошедшее и ближе 20 минут к «сейчас» пропускается.
+// Случайное время: все выбранные клипы — строго на выбранную дату («Первый день»), в окне «Время с … по …»,
+// между любыми двумя публикациями (и с уже запланированными клипами) — не меньше заданного интервала (любой).
+// Время кратно 5 минутам (шаг TikTok); если дата сегодня — не раньше «сейчас + 20 минут».
+// Не помещается — сообщение, на другие дни ничего не переносится.
 function randomPlan() {
   const clips = state.project.clips.filter((c) => planPick.has(c.id)).sort((a, b) => (b.score || 0) - (a.score || 0) || a.start - b.start);
   if (!clips.length) return toast(tr('Отметьте галочкой клипы, которым нужно случайное время.'), 'err');
@@ -2764,66 +2764,52 @@ function randomPlan() {
   };
   const from = toMin($('#plan-rnd-from').value);
   const to = toMin($('#plan-rnd-to').value);
-  const gapH = Math.max(2, Number($('#plan-rnd-gap').value) || 2);
-  const gap = Math.round((gapH * 60) / 5) * 5; // минуты, кратно 5
-  const perDay = Math.max(1, Math.min(12, Number($('#plan-rnd-max').value) || 5));
-  $('#plan-rnd-gap').value = gapH;
+  const gapH = Math.max(0, Number(String($('#plan-rnd-gap').value).replace(',', '.')) || 0);
+  const gap = Math.max(5, Math.round((gapH * 60) / 5) * 5); // минуты, кратно 5 (не меньше 5 — шаг TikTok)
   if (from == null || to == null || to - from < 5) return toast(tr('Укажите окно времени, например с 09:00 до 23:00.'), 'err');
-  const rnd = { from: $('#plan-rnd-from').value, to: $('#plan-rnd-to').value, gap: gapH, max: perDay };
+  const rnd = { from: $('#plan-rnd-from').value, to: $('#plan-rnd-to').value, gap: gapH };
   state.settings = { ...(state.settings || {}), planRandom: rnd };
   api.setSettings({ planRandom: rnd }).catch(() => {});
+  const [y, m, d] = $('#plan-start').value.split('-').map(Number);
+  if (!y || !m || !d) return toast(tr('Выберите дату («Первый день»).'), 'err');
+  const base = new Date(y, m - 1, d).getTime();
+  const dateLabel = new Date(base).toLocaleDateString(I18n.getLang(), { day: 'numeric', month: 'long' });
+  // окно на эту дату; если это сегодня — не раньше «сейчас + 20 минут» (с округлением вверх до 5 минут)
+  const soon = Date.now() + 20 * 60000;
+  let a = from;
+  if (base + a * 60000 < soon) a = Math.ceil((soon - base) / 300000) * 5;
+  if (a > to) return toast(tr('На {d} в окне {f}–{t} время уже прошло — выберите другую дату или окно.', { d: dateLabel, f: rnd.from, t: rnd.to }), 'err');
+  const k = clips.length;
+  const fits = Math.floor((to - a) / gap) + 1;
+  if (k > fits) {
+    return toast(
+      tr('На {d} в окне {f}–{t} помещается {n} клип(ов) с интервалом {g} — уменьшите интервал, расширьте окно или выберите меньше клипов.', {
+        d: dateLabel,
+        f: rnd.from,
+        t: rnd.to,
+        n: fits,
+        g: gapH >= 1 ? tr('{h} ч', { h: gapH }) : tr('{m} мин', { m: gap }),
+      }),
+      'err'
+    );
+  }
   // время, уже занятое другими (не выбранными) клипами, — от него тоже держим интервал
   const busy = state.project.clips.filter((c) => c.plan && !planPick.has(c.id)).map((c) => new Date(c.plan).getTime());
-  const [y, m, d] = $('#plan-start').value.split('-').map(Number);
-  let day = new Date(y, (m || 1) - 1, d || 1);
-  const soon = Date.now() + 20 * 60000;
-  const out = [];
-  let left = clips.length;
-  for (let guard = 0; left > 0 && guard < 120; guard++) {
-    const base = new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime();
-    // начало окна сегодня — не раньше «сейчас + 20 минут», с округлением вверх до 5 минут
-    let a = from;
-    if (base + to * 60000 > soon && base + a * 60000 < soon) a = Math.ceil((soon - base) / 300000) * 5;
-    const fits = a <= to ? Math.floor((to - a) / gap) + 1 : 0;
-    const want = Math.min(left, perDay, fits);
-    let placed = [];
-    for (let tryN = 0; tryN < 60 && want > 0; tryN++) {
-      // k случайных точек с шагом не меньше gap: сортированные случайные сдвиги в «свободном» запасе + i×gap
-      for (let k = want; k >= 1; k--) {
-        const slack = to - a - (k - 1) * gap;
-        if (slack < 0) continue;
-        const offs = Array.from({ length: k }, () => Math.floor((Math.random() * (slack + 1)) / 5) * 5).sort((p, q) => p - q);
-        const times = offs.map((o, i) => base + (a + o + i * gap) * 60000);
-        // держим интервал от уже занятого времени; иначе пробуем ещё раз (или меньше клипов в этот день)
-        if (times.every((t) => busy.every((b) => Math.abs(t - b) >= gap * 60000))) {
-          placed = times;
-          break;
-        }
-      }
-      if (placed.length) break;
-    }
-    for (const t of placed) {
-      out.push(t);
-      busy.push(t);
-    }
-    left -= placed.length;
-    day = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
+  const slack = to - a - (k - 1) * gap;
+  let placed = null;
+  for (let tryN = 0; tryN < 300 && !placed; tryN++) {
+    // k случайных точек с шагом не меньше gap: сортированные случайные сдвиги в «запасе» + i×gap
+    const offs = Array.from({ length: k }, () => Math.floor((Math.random() * (slack + 1)) / 5) * 5).sort((p, q) => p - q);
+    const times = offs.map((o, i) => base + (a + o + i * gap) * 60000);
+    if (times.every((t) => busy.every((b) => Math.abs(t - b) >= gap * 60000))) placed = times;
   }
-  if (left > 0) return toast(tr('Не получилось разложить все клипы — расширьте окно времени или уменьшите интервал.'), 'err');
+  if (!placed) return toast(tr('На {d} не получается развести клипы с уже запланированными на интервал {g} — уменьшите интервал или уберите время у других клипов.', { d: dateLabel, g: gapH >= 1 ? tr('{h} ч', { h: gapH }) : tr('{m} мин', { m: gap }) }), 'err');
   // лучшие клипы — раньше
-  out.sort((p, q) => p - q);
-  clips.forEach((c, i) => (c.plan = localIso(new Date(out[i]))));
+  clips.forEach((c, i) => (c.plan = localIso(new Date(placed[i]))));
   planChanged();
-  const days = new Set(out.map((t) => new Date(t).toDateString())).size;
-  toast(tr('Случайное время: клипов — {n}, дней — {d}, интервал не меньше {g} ч', { n: clips.length, d: days, g: gapH }), 'ok');
+  toast(tr('Случайное время на {d}: клипов — {n}, интервал не меньше {g}', { d: dateLabel, n: k, g: gapH >= 1 ? tr('{h} ч', { h: gapH }) : tr('{m} мин', { m: gap }) }), 'ok');
 }
 $('#plan-rnd').onclick = randomPlan;
-$('#plan-rnd-gap').onchange = (e) => {
-  if (Number(e.target.value) < 2) {
-    e.target.value = 2;
-    toast(tr('Интервал — минимум 2 часа'), 'err');
-  }
-};
 
 // время за день запоминаем сразу, а не только по «Распределить» (иначе при следующем открытии возвращалось старое)
 $('#plan-times').onchange = () => {
