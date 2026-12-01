@@ -984,6 +984,7 @@
     "в другом профиле — {p}": ["в іншому профілі — {p}", "in another profile — {p}"],
     "Открыть TikTok Studio": ["Відкрити TikTok Studio", "Open TikTok Studio"],
     "Ролики этого аккаунта: удалить, изменить, проверить запланированные": ["Ролики цього акаунта: видалити, змінити, перевірити заплановані", "This account's videos: delete, edit, check scheduled ones"],
+    "В пост уйдёт коротко: «{t}»": ["У пост піде коротко: «{t}»", "The post will get the short version: “{t}”"],
   };
 
   let lang = 'ru';

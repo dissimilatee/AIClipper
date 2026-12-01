@@ -20,7 +20,7 @@ const ClipItem = z.object({
   start: z.number().describe('Clip start, seconds from the beginning of the video — at the peak or at most 1 s before it'),
   end: z.number().describe('Clip end, seconds from the beginning of the video — on the punchline/reaction, at most 2 s after the climax'),
   titles: z.array(z.string()).describe('Exactly 3 different hooks for the first 2 seconds on screen: 3–6 words, ALL CAPS, in the language of the speech, promising what happens next; best first'),
-  caption: z.string().describe('Post description, 1–2 sentences, in the language of the speech'),
+  caption: z.string().describe('Short post description: ONE short sentence, at most 60 characters (one emoji at the end is fine), in the language of the speech'),
   hashtags: z.array(z.string()).describe('3–5 hashtags without the # sign (the game, the streamer, the topic)'),
   scores: z
     .object({

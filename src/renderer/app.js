@@ -946,6 +946,7 @@ function fillClipForm() {
   $('#f-cropy').value = c.cropY ?? 0.5;
   $('#f-zoom').value = c.zoom ?? 1;
   $('#f-caption').value = c.caption || '';
+  showShortCaption(c.caption);
   if (document.activeElement !== $('#f-tags')) $('#f-tags').value = ClipCaption.cleanTags(c.hashtags || []).map((h) => '#' + h).join(' ');
   tagsNote(c);
   const sc = c.scores;
@@ -1233,7 +1234,16 @@ $('#f-zoom').oninput = (e) => {
   updateClip({ zoom: Number(e.target.value) });
   if (curClip().mode === 'track') scheduleReframe(curClip());
 };
-$('#f-caption').oninput = (e) => updateClip({ caption: e.target.value });
+// в пост всегда уходит короткое описание (src/shared/caption.js) — показываем, какое именно
+function showShortCaption(text) {
+  const full = String(text || '').replace(/\s+/g, ' ').trim();
+  const short = ClipCaption.shortDesc(full);
+  $('#f-caption-short').textContent = short && short !== full ? tr('В пост уйдёт коротко: «{t}»', { t: short }) : '';
+}
+$('#f-caption').oninput = (e) => {
+  updateClip({ caption: e.target.value });
+  showShortCaption(e.target.value);
+};
 $('#f-cut').onchange = (e) => { updateClip({ cutPauses: e.target.checked }, { form: true, list: true }); renderTranscript(); };
 $('#f-fillers').onchange = (e) => { updateClip({ cutFillers: e.target.checked }, { form: true, list: true }); renderTranscript(); };
 $$('#f-cutlevel button').forEach((b) => (b.onclick = () => { updateClip({ cutLevel: b.dataset.v }, { form: true, list: true }); renderTranscript(); }));

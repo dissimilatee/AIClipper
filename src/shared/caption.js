@@ -26,6 +26,27 @@
   // opts.campaign — строка (или строки) кампании: обязательные тексты, ссылки, промокоды.
   // opts.requiredTags — хэштеги, которых требуют правила кампании: они идут первыми и всегда целиком,
   // свои хэштеги клипа добавляются до общего лимита. Ника стримера в подписи нет (кампании это запрещают).
+  // Описание всегда короткое: первое предложение, не длиннее SHORT_DESC символов (обрезка по слову,
+  // без хвостовой запятой). Эмодзи с конца исходного описания сохраняется.
+  const SHORT_DESC = 80;
+  const EMOJI_END = /(\p{Extended_Pictographic}[\u{FE0F}\u{200D}\p{Extended_Pictographic}]*)\s*$/u;
+  function shortDesc(text) {
+    let s = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!s) return '';
+    const em = (s.match(EMOJI_END) || [])[1] || '';
+    const m = s.match(/^.+?[.!?…]+(?=\s|$)/u);
+    let out = m ? m[0] : s;
+    if (out.length > SHORT_DESC) {
+      const head = out.slice(0, SHORT_DESC + 1);
+      // сначала — по границе части фразы (запятая, двоеточие, тире), чтобы не оборвать мысль на полуслове
+      const cl = Math.max(...[',', ':', ';', ' —', ' –'].map((x) => head.lastIndexOf(x)));
+      const sp = head.lastIndexOf(' ');
+      out = (cl >= 30 ? head.slice(0, cl) : sp > 20 ? head.slice(0, sp) : head.slice(0, SHORT_DESC)).replace(/[\s,;:—–-]+$/u, '');
+    }
+    if (em && !out.includes(em)) out = out.replace(EMOJI_END, '').trim() + ' ' + em;
+    return out.trim();
+  }
+
   function parts(clip, { campaign = '', requiredTags = [] } = {}) {
     const req = cleanTags(requiredTags);
     const reqKeys = new Set(req.map((t) => t.toLocaleLowerCase()));
@@ -34,7 +55,7 @@
     const camp = [...new Set((Array.isArray(campaign) ? campaign : [campaign]).map((x) => String(x || '').trim()).filter(Boolean))].join(' ');
     return {
       hook: String(clip.title || '').trim().toLocaleUpperCase(),
-      desc: String(clip.caption || '').replace(/\s+/g, ' ').trim(),
+      desc: shortDesc(clip.caption),
       campaign: camp,
       tags,
     };
@@ -63,5 +84,5 @@
   const norm = (s) => String(s || '').toLocaleLowerCase().replace(/[\s\u200b-\u200f\u2060\ufeff]+/g, '');
   const same = (a, b) => norm(a) === norm(b);
 
-  return { MAX_TAGS, cleanTags, parts, build, norm, same, campaignOpts };
+  return { MAX_TAGS, SHORT_DESC, cleanTags, shortDesc, parts, build, norm, same, campaignOpts };
 });
