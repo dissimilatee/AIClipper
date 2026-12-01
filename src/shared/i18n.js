@@ -750,6 +750,8 @@
     "Баннер должен быть картинкой (PNG, JPG, WEBP, GIF) или видео (MP4, MOV, WEBM).": ["Банер має бути картинкою (PNG, JPG, WEBP, GIF) або відео (MP4, MOV, WEBM).", "The banner must be an image (PNG, JPG, WEBP, GIF) or a video (MP4, MOV, WEBM)."],
     "Не удалось прочитать размер баннера — файл повреждён?": ["Не вдалося прочитати розмір банера — файл пошкоджено?", "Couldn’t read the banner size — is the file damaged?"],
     "Сначала загрузите файл с правилами или вставьте их текст.": ["Спочатку завантажте файл із правилами або вставте їхній текст.", "Load a rules file or paste the rules text first."],
+    "с прозрачностью": ["з прозорістю", "with transparency"],
+    "без прозрачности": ["без прозорості", "no transparency"],
   };
 
   let lang = 'ru';

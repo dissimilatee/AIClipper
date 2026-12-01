@@ -2680,7 +2680,7 @@ function applyCampaign() {
         bannerMedia.ready = true;
         kickFrame();
       });
-      el.src = api.fileUrl(b.path) + '?v=' + encodeURIComponent(c.updated || '');
+      el.src = api.fileUrl(b.previewPath || b.path) + '?v=' + encodeURIComponent(c.updated || '');
       bannerMedia.el = el;
     }
   }
@@ -2761,7 +2761,7 @@ function renderCampaignTab() {
   if (document.activeElement !== $('#cp-rules-text')) $('#cp-rules-text').value = (r && r.text) || '';
   const b = c.banner;
   $('#cp-banner-info').innerHTML = b
-    ? `${b.kind === 'video' ? `<video src="${esc(api.fileUrl(b.path))}" muted loop autoplay playsinline></video>` : `<img src="${esc(api.fileUrl(b.path))}?v=${esc(String(c.updated || ''))}" alt="">`}<span class="small muted">${esc(b.name)} · ${b.w}×${b.h}${b.duration ? ' · ' + Math.round(b.duration) + ' ' + tr('с') : ''}</span>`
+    ? `${b.kind === 'video' ? `<video src="${esc(api.fileUrl(b.previewPath || b.path))}" muted loop autoplay playsinline></video>` : `<img src="${esc(api.fileUrl(b.path))}?v=${esc(String(c.updated || ''))}" alt="">`}<span class="small muted">${esc(b.name)} · ${b.w}×${b.h}${b.duration ? ' · ' + Math.round(b.duration) + ' ' + tr('с') : ''}${b.kind !== 'image' ? ' · ' + (b.alpha ? tr('с прозрачностью') : tr('без прозрачности')) : ''}</span>`
     : `<span class="small muted">${esc(tr('Баннер не выбран.'))}</span>`;
   $('#cp-banner-file').textContent = b ? tr('Заменить баннер…') : tr('Выбрать баннер…');
   renderChecklist();

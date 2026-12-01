@@ -213,7 +213,11 @@ async function exportClip({ project, clip, index, frames, settings, key, words, 
       if (withBanner) {
         if (banner.kind === 'image') a.push('-loop', '1', '-framerate', String(fps), '-i', banner.path);
         else if (banner.kind === 'gif') a.push('-ignore_loop', '0', '-i', banner.path);
-        else a.push('-stream_loop', '-1', '-i', banner.path);
+        else {
+          // WEBM с прозрачностью: встроенный декодер VP8/VP9 теряет альфа-канал — нужен libvpx
+          const dec = banner.alpha && banner.codec === 'vp9' ? ['-c:v', 'libvpx-vp9'] : banner.alpha && banner.codec === 'vp8' ? ['-c:v', 'libvpx'] : [];
+          a.push('-stream_loop', '-1', ...dec, '-i', banner.path);
+        }
       }
       return a;
     };

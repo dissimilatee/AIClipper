@@ -32,6 +32,7 @@ function get(id) {
   try {
     const c = JSON.parse(fs.readFileSync(fileOf(id), 'utf8'));
     if (c.banner && c.banner.file) c.banner.path = path.join(dirOf(id), c.banner.file);
+    if (c.banner) c.banner.previewPath = c.banner.preview ? path.join(dirOf(id), c.banner.preview) : c.banner.path;
     if (c.rules && c.rules.file) c.rules.path = path.join(dirOf(id), c.rules.file);
     return c;
   } catch {
@@ -42,7 +43,10 @@ function get(id) {
 function save(c) {
   fs.mkdirSync(dirOf(c.id), { recursive: true });
   const copy = { ...c, banner: c.banner ? { ...c.banner } : null, rules: c.rules ? { ...c.rules } : null };
-  if (copy.banner) delete copy.banner.path;
+  if (copy.banner) {
+    delete copy.banner.path;
+    delete copy.banner.previewPath;
+  }
   if (copy.rules) delete copy.rules.path;
   copy.updated = Date.now();
   fs.writeFileSync(fileOf(c.id), JSON.stringify(copy, null, 1));
@@ -104,13 +108,20 @@ async function setRulesFile(id, file) {
 
 async function probeBanner(file) {
   const { ffprobe } = bins();
-  const r = await run(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height:format=duration', '-of', 'json', file], { allowFail: true });
+  const r = await run(
+    ffprobe,
+    ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,codec_name,pix_fmt:stream_tags=alpha_mode:format=duration', '-of', 'json', file],
+    { allowFail: true }
+  );
   try {
     const j = JSON.parse(r.stdout);
     const s = (j.streams || [])[0] || {};
-    return { w: Number(s.width) || 0, h: Number(s.height) || 0, duration: Number(j.format && j.format.duration) || 0 };
+    const codec = s.codec_name || '';
+    // прозрачность: у WEBM — метка alpha_mode, у ProRes 4444 / PNG / GIF — формат пикселей с «a»
+    const alpha = (s.tags && String(s.tags.alpha_mode) === '1') || /^(yuva|rgba|bgra|argb|abgr|gbrap|ya)/.test(s.pix_fmt || '') || codec === 'gif';
+    return { w: Number(s.width) || 0, h: Number(s.height) || 0, duration: Number(j.format && j.format.duration) || 0, codec, alpha };
   } catch {
-    return { w: 0, h: 0, duration: 0 };
+    return { w: 0, h: 0, duration: 0, codec: '', alpha: false };
   }
 }
 
@@ -125,7 +136,22 @@ async function setBannerFile(id, file) {
   for (const f of fs.readdirSync(dirOf(id))) if (f.startsWith('banner.')) fs.rmSync(path.join(dirOf(id), f), { force: true });
   const stored = 'banner.' + ext;
   fs.copyFileSync(file, path.join(dirOf(id), stored));
-  return save({ ...c, banner: { file: stored, name: path.basename(file), kind, w: info.w, h: info.h, duration: kind === 'image' ? 0 : info.duration } });
+  // Превью в программе (Chromium) не играет ProRes/HEVC с прозрачностью — для него делаем лёгкую копию WEBM
+  // с сохранением прозрачности. В экспорт идёт оригинал.
+  let preview = null;
+  if (kind === 'video' && !['h264', 'vp8', 'vp9', 'av1'].includes(info.codec)) {
+    preview = 'banner.preview.webm';
+    const { ffmpeg } = bins();
+    const scale = info.w > 960 ? ['-vf', 'scale=960:-2'] : [];
+    await run(ffmpeg, ['-y', '-hide_banner', '-nostats', '-i', file, '-an', ...scale, '-c:v', 'libvpx-vp9', '-pix_fmt', info.alpha ? 'yuva420p' : 'yuv420p', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '2M', path.join(dirOf(id), preview)], {
+      allowFail: true,
+    });
+    if (!fs.existsSync(path.join(dirOf(id), preview))) preview = null;
+  }
+  return save({
+    ...c,
+    banner: { file: stored, preview, name: path.basename(file), kind, w: info.w, h: info.h, duration: kind === 'image' ? 0 : info.duration, codec: info.codec, alpha: info.alpha },
+  });
 }
 
 // Кампания проекта (если привязана и существует)
