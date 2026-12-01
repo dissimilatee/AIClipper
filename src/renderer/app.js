@@ -1027,6 +1027,56 @@ $('#f-swap').onclick = () => {
   updateClip({ splitSwap: !c.splitSwap });
   scheduleReframe(c, 0);
 };
+// Режим кадрирования текущего клипа — всем клипам (или только отмеченным, если отмечены не все).
+// «Вручную» / «Размытый фон» — копируем и положение кадра с зумом, чтобы во всех клипах было одинаково;
+// «Слежение» / «Два спикера» / «Стрим» — для каждого клипа заново ищем лица/вебку в его отрезке.
+const MODE_NAMES = { track: 'Слежение', split: 'Два спикера', crop: 'Вручную', blur: 'Размытый фон', stream: 'Стрим' };
+$('#f-mode-all').onclick = async () => {
+  const c = curClip();
+  const p = state.project;
+  if (!c || !p) return;
+  const mode = c.mode === 'auto' ? 'crop' : c.mode;
+  const sel = p.clips.filter((x) => x.selected);
+  const pool = sel.length && sel.length < p.clips.length ? sel : p.clips;
+  const targets = pool.filter((x) => x.id !== c.id);
+  if (!targets.length) return toast(tr('Других клипов нет.'), 'err');
+  const name = tr(MODE_NAMES[mode] || mode);
+  if (!confirm(tr('Поставить режим «{m}» для {n} клип(ов){s}? Уже экспортированные клипы нужно будет экспортировать заново.', { m: name, n: targets.length, s: pool === sel ? tr(' (только отмеченные галочкой)') : '' }))) return;
+  const task = Tasks.start(tr('Режим «{m}» для {n} клипов', { m: name, n: targets.length }));
+  const needsFaces = ['track', 'split', 'stream'].includes(mode);
+  for (const x of targets) {
+    x.mode = mode;
+    x.wantSplit = false;
+    x.exportedPath = null;
+    if (mode === 'crop' || mode === 'blur') Object.assign(x, { cropX: c.cropX ?? 0.5, cropY: c.cropY ?? 0.5, zoom: c.zoom ?? 1 });
+    if (mode === 'track') x.zoom = c.zoom ?? 1;
+    if (mode === 'split') x.splitSwap = Boolean(c.splitSwap);
+    if (mode === 'stream') {
+      // пропорции и зум как здесь, а место вебки — найти заново в каждом клипе
+      const sv = { ...ClipLayout.STREAM_DEFAULTS, ...(c.stream || {}) };
+      x.stream = { ...ClipLayout.STREAM_DEFAULTS, camShare: sv.camShare, camZoom: sv.camZoom, auto: true };
+      x.splitSwap = Boolean(c.splitSwap);
+    }
+    if (['track', 'crop', 'blur'].includes(mode)) Object.assign(x, { filler: Boolean(c.filler), fillerShare: Number.isFinite(c.fillerShare) ? c.fillerShare : 0.5 });
+    else x.filler = false;
+  }
+  changeVersion++;
+  renderClipList();
+  scheduleSave();
+  if (needsFaces) {
+    for (let i = 0; i < targets.length; i++) {
+      task.update((i / targets.length) * 100, tr('ищу лица и вебку: клип {i} из {n}', { i: i + 1, n: targets.length }));
+      try {
+        await reframe(targets[i]);
+      } catch {}
+    }
+  }
+  renderClipList();
+  if (curClip()) fillClipForm();
+  scheduleSave();
+  task.done(tr('готово: {n} клипов', { n: targets.length }));
+  toast(tr('Режим «{m}» поставлен для {n} клип(ов).', { m: name, n: targets.length }), 'ok');
+};
 // ---------- режим «Стрим» ----------
 function patchStream(patch, { auto = false } = {}) {
   const c = curClip();
@@ -2820,6 +2870,7 @@ function openPlan() {
   if (rnd.from) $('#plan-rnd-from').value = rnd.from;
   if (rnd.to) $('#plan-rnd-to').value = rnd.to;
   if (rnd.gap != null) $('#plan-rnd-gap').value = rnd.gap;
+  $('#plan-rnd-unit').value = rnd.unit === 'min' ? 'min' : 'h';
   // по умолчанию отмечены готовые и ещё не выложенные клипы — без времени или с временем в будущем,
   // чтобы после смены времени в «Во сколько выкладывать» «Распределить» сразу переставило и их
   // (раньше клипы с уже поставленным временем не отмечались и оставались на старом времени)
@@ -2875,10 +2926,14 @@ function randomPlan() {
   };
   const from = toMin($('#plan-rnd-from').value);
   const to = toMin($('#plan-rnd-to').value);
-  const gapH = Math.max(0, Number(String($('#plan-rnd-gap').value).replace(',', '.')) || 0);
-  const gap = Math.max(5, Math.round((gapH * 60) / 5) * 5); // минуты, кратно 5 (не меньше 5 — шаг TikTok)
+  // интервал — в часах или минутах (переключатель рядом с полем)
+  const unit = $('#plan-rnd-unit').value === 'min' ? 'min' : 'h';
+  const gapVal = Math.max(0, Number(String($('#plan-rnd-gap').value).replace(',', '.')) || 0);
+  const gapMin = unit === 'min' ? gapVal : gapVal * 60;
+  const gapH = gapMin / 60;
+  const gap = Math.max(5, Math.round(gapMin / 5) * 5); // минуты, кратно 5 (не меньше 5 — шаг TikTok)
   if (from == null || to == null || to - from < 5) return toast(tr('Укажите окно времени, например с 09:00 до 23:00.'), 'err');
-  const rnd = { from: $('#plan-rnd-from').value, to: $('#plan-rnd-to').value, gap: gapH };
+  const rnd = { from: $('#plan-rnd-from').value, to: $('#plan-rnd-to').value, gap: gapVal, unit };
   state.settings = { ...(state.settings || {}), planRandom: rnd };
   api.setSettings({ planRandom: rnd }).catch(() => {});
   const [y, m, d] = $('#plan-start').value.split('-').map(Number);
@@ -2899,7 +2954,7 @@ function randomPlan() {
         f: rnd.from,
         t: rnd.to,
         n: fits,
-        g: gapH >= 1 ? tr('{h} ч', { h: gapH }) : tr('{m} мин', { m: gap }),
+        g: unit === 'h' ? tr('{h} ч', { h: Math.round(gapH * 100) / 100 }) : tr('{m} мин', { m: gap }),
       }),
       'err'
     );
@@ -2914,11 +2969,11 @@ function randomPlan() {
     const times = offs.map((o, i) => base + (a + o + i * gap) * 60000);
     if (times.every((t) => busy.every((b) => Math.abs(t - b) >= gap * 60000))) placed = times;
   }
-  if (!placed) return toast(tr('На {d} не получается развести клипы с уже запланированными на интервал {g} — уменьшите интервал или уберите время у других клипов.', { d: dateLabel, g: gapH >= 1 ? tr('{h} ч', { h: gapH }) : tr('{m} мин', { m: gap }) }), 'err');
+  if (!placed) return toast(tr('На {d} не получается развести клипы с уже запланированными на интервал {g} — уменьшите интервал или уберите время у других клипов.', { d: dateLabel, g: unit === 'h' ? tr('{h} ч', { h: Math.round(gapH * 100) / 100 }) : tr('{m} мин', { m: gap }) }), 'err');
   // лучшие клипы — раньше
   clips.forEach((c, i) => (c.plan = localIso(new Date(placed[i]))));
   planChanged();
-  toast(tr('Случайное время на {d}: клипов — {n}, интервал не меньше {g}', { d: dateLabel, n: k, g: gapH >= 1 ? tr('{h} ч', { h: gapH }) : tr('{m} мин', { m: gap }) }), 'ok');
+  toast(tr('Случайное время на {d}: клипов — {n}, интервал не меньше {g}', { d: dateLabel, n: k, g: unit === 'h' ? tr('{h} ч', { h: Math.round(gapH * 100) / 100 }) : tr('{m} мин', { m: gap }) }), 'ok');
 }
 $('#plan-rnd').onclick = randomPlan;
 

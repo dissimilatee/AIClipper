@@ -310,6 +310,13 @@ handle('project:load', (dir) => {
 
 handle('project:save', (dir, patch) => {
   const p = projects.load(dir);
+  // страховка: если клипы вдруг пропадают целиком, прежний файл проекта сохраняем рядом — их можно вернуть
+  if (patch.clips && !patch.clips.length && (p.clips || []).length) {
+    try {
+      fs.writeFileSync(path.join(dir, `project.backup-${Date.now()}.json`), JSON.stringify(p));
+    } catch {}
+    console.warn('[project:save] clips became empty, backup written', dir);
+  }
   if (patch.clips) p.clips = patch.clips;
   if (patch.style) p.style = patch.style;
   if (patch.name) p.name = patch.name;
