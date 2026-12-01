@@ -45,6 +45,239 @@ function toast(msg, kind = '', action) {
   $('#toasts').appendChild(el);
   setTimeout(() => el.remove(), action ? 12000 : kind === 'err' ? 9000 : 4000);
 }
+// ---------- центр задач ----------
+// Каждое долгое действие — задача: название, процент (или оценка «≈» по типичному времени), что сейчас
+// происходит, сколько прошло, итог. Сбой или зависание (долго нет прогресса) — до 3 попыток сами,
+// потом сообщение с причиной и подсказкой. Кнопка в верхней панели — сколько идёт и общий процент.
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+function explainError(msg) {
+  const m = String(msg || '');
+  const rules = [
+    [/Claude не подключ|not logged in|\/login|authentication/i, 'Подключите Claude: Настройки → «Подключить Claude».', false],
+    [/лимит подписки|usage limit|limit reached|rate limit|429/i, 'Закончился лимит Claude — подождите, пока он обновится, и запустите снова.', false],
+    [/Отменено|cancelled/i, '', false],
+    [/ENOENT|не найден|not found|No such file/i, 'Нужный файл переместили или удалили. Проверьте папку проекта или экспортируйте заново.', false],
+    [/Нет входа|войдите|login/i, 'Войдите в аккаунт: «Профили и аккаунты».', false],
+    [/Максимальная длина|должна быть больше/i, '', false],
+    [/ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|net::ERR|network|Нет соединения|socket|fetch failed/i, 'Похоже, пропал интернет. Проверьте соединение.', true],
+    [/завис|stalled|не отвечает/i, 'Процесс завис — программа перезапускала его.', true],
+    [/ffmpeg|whisper|завершился с кодом|exited|signal/i, 'Сбой внешней утилиты. Если повторится — перезапустите программу.', true],
+    [/Ошибка Claude|неожиданном формате|обрезан|overloaded|529|5\d\d/i, 'Сбой на стороне ИИ — обычно помогает повтор чуть позже.', true],
+  ];
+  for (const [re, hint, retry] of rules) if (re.test(m)) return { hint: tr(hint), retry };
+  return { hint: '', retry: true };
+}
+const Tasks = (() => {
+  const items = [];
+  let seq = 0;
+  let tick = null;
+  const pctOf = (t) => {
+    if (t.state !== 'run') return t.state === 'ok' ? 100 : t.pct;
+    if (t.pct != null) return t.pct;
+    if (t.est) return Math.min(95, ((Date.now() - t.started) / 1000 / t.est) * 100);
+    return null;
+  };
+  function render() {
+    const run = items.filter((t) => t.state === 'run');
+    const failed = items.filter((t) => t.state === 'fail' && !t.seen);
+    const btn = $('#btn-tasks');
+    if (btn) {
+      btn.classList.toggle('hidden', !items.length);
+      btn.classList.toggle('busy', run.length > 0);
+      btn.classList.toggle('bad', failed.length > 0 && !run.length);
+      const ps = run.map(pctOf).filter((x) => x != null);
+      const avg = ps.length ? Math.round(ps.reduce((a, b) => a + b, 0) / ps.length) : null;
+      btn.textContent = run.length ? `⏳ ${run.length}${avg != null ? ' · ' + (run.some((t) => t.pct == null) ? '≈' : '') + avg + '%' : ''}` : failed.length ? `⚠ ${failed.length}` : '✓';
+      btn.title = tr('Задачи');
+    }
+    const panel = $('#tasks-panel');
+    if (!panel || panel.classList.contains('hidden')) return;
+    for (const t of failed) t.seen = true;
+    panel.querySelector('.tp-list').innerHTML = items.length
+      ? items
+          .map((t) => {
+            const p = pctOf(t);
+            const el = Math.round(((t.ended || Date.now()) - t.started) / 1000);
+            const st = { run: '', ok: '✓', fail: '⚠', cancel: '—' }[t.state];
+            return `<div class="tp-item ${t.state}" data-id="${t.id}">
+              <div class="row gap"><b class="grow">${st} ${esc(t.title)}</b><span class="small muted">${p != null ? (t.state === 'run' && t.pct == null ? '≈' : '') + Math.round(p) + '%' : ''} · ${fmtTime(el, false)}</span>
+                ${t.state === 'run' && t.cancel ? `<button class="ghost tiny" data-cancel>${esc(tr('Отменить'))}</button>` : ''}${t.state !== 'run' ? `<button class="ghost tiny" data-close title="${esc(tr('Убрать'))}">×</button>` : ''}</div>
+              ${t.state === 'run' ? `<div class="bar"><i style="width:${p != null ? Math.max(2, p) : 100}%" class="${p == null ? 'indet' : ''}"></i></div>` : ''}
+              <div class="small ${t.state === 'fail' ? 'warn' : 'muted'}">${esc(t.msg || '')}${t.attempt > 1 && t.state === 'run' ? ' · ' + esc(tr('попытка {a} из {n}', { a: t.attempt, n: t.retries })) : ''}</div>
+              ${t.hint ? `<div class="small tp-hint">${esc(t.hint)}</div>` : ''}
+            </div>`;
+          })
+          .join('')
+      : `<div class="small muted">${esc(tr('Сейчас ничего не выполняется.'))}</div>`;
+    for (const el of panel.querySelectorAll('.tp-item')) {
+      const t = items.find((x) => x.id === Number(el.dataset.id));
+      const c = el.querySelector('[data-cancel]');
+      if (c) c.onclick = () => t.cancel && t.cancel();
+      const x = el.querySelector('[data-close]');
+      if (x) x.onclick = () => {
+        items.splice(items.indexOf(t), 1);
+        render();
+      };
+    }
+  }
+  function ensureTick() {
+    if (tick) return;
+    tick = setInterval(() => {
+      if (!items.some((t) => t.state === 'run')) {
+        clearInterval(tick);
+        tick = null;
+      }
+      render();
+    }, 1000);
+  }
+  function handle(t) {
+    const h = {
+      task: t,
+      update(pct, msg) {
+        if (t.state !== 'run') return h;
+        if (pct != null) t.pct = Math.max(0, Math.min(100, pct));
+        if (msg != null) t.msg = msg;
+        t.last = Date.now();
+        render();
+        return h;
+      },
+      done(msg) {
+        if (t.state !== 'run') return h;
+        t.state = 'ok';
+        t.pct = 100;
+        t.ended = Date.now();
+        if (msg != null) t.msg = msg;
+        t.hint = '';
+        render();
+        // успешные убираем через минуту, чтобы список не разрастался
+        setTimeout(() => {
+          const i = items.indexOf(t);
+          if (i >= 0 && t.state === 'ok') items.splice(i, 1);
+          render();
+        }, 60000);
+        return h;
+      },
+      fail(err, { silent = false } = {}) {
+        if (t.state !== 'run') return h;
+        const msg = (err && err.message) || String(err || '');
+        if (/Отменено|cancelled/i.test(msg) || (err && err.cancelled)) return h.cancelled();
+        t.state = 'fail';
+        t.ended = Date.now();
+        t.msg = msg.split('\n')[0].slice(0, 300);
+        t.hint = explainError(msg).hint;
+        render();
+        if (!silent)
+          toast(`${t.title}: ${t.msg}${t.hint ? '\n' + t.hint : ''}`, 'err', { label: tr('Подробнее'), fn: () => Tasks.open() });
+        return h;
+      },
+      cancelled() {
+        if (t.state !== 'run') return h;
+        t.state = 'cancel';
+        t.ended = Date.now();
+        t.msg = tr('Отменено');
+        render();
+        return h;
+      },
+    };
+    return h;
+  }
+  function start(title, { est = 0, cancel = null, key = null, msg = '' } = {}) {
+    if (key) {
+      const old = items.find((x) => x.key === key && x.state === 'run');
+      if (old) return handle(old);
+    }
+    const t = { id: ++seq, key, title, est, cancel, msg, pct: null, state: 'run', started: Date.now(), last: Date.now(), attempt: 1, retries: 1 };
+    items.unshift(t);
+    while (items.length > 40) items.pop();
+    ensureTick();
+    render();
+    return handle(t);
+  }
+  // Выполнить действие с автоповтором: сбой или зависание (нет прогресса stallMs) — ещё раз, до retries попыток.
+  // fn(h, attempt) должна вызывать h.update(...) по ходу дела, чтобы было видно, что процесс идёт.
+  // kill — как прервать зависшее (например, отменить процессы по ключу).
+  async function run(title, fn, { est = 0, retries = 3, stallMs = 0, kill = null, key = null, cancel = null } = {}) {
+    const h = start(title, { est, key, cancel });
+    const t = h.task;
+    t.retries = retries;
+    for (let attempt = 1; ; attempt++) {
+      t.attempt = attempt;
+      t.last = Date.now();
+      t.stalled = false;
+      let watch = null;
+      try {
+        const work = fn(h, attempt);
+        const res = stallMs
+          ? await Promise.race([
+              work,
+              new Promise((_, rej) => {
+                watch = setInterval(() => {
+                  if (Date.now() - t.last > stallMs) {
+                    t.stalled = true;
+                    clearInterval(watch);
+                    if (kill) kill();
+                    rej(new Error(tr('процесс завис — {m} мин без прогресса', { m: Math.round(stallMs / 60000) })));
+                  }
+                }, 5000);
+              }),
+            ])
+          : await work;
+        clearInterval(watch);
+        h.done();
+        return res;
+      } catch (e) {
+        clearInterval(watch);
+        const msg = (e && e.message) || String(e);
+        const cancelled = !t.stalled && ((e && e.cancelled) || /Отменено/.test(msg));
+        if (cancelled) {
+          h.cancelled();
+          throw e;
+        }
+        const x = explainError(msg);
+        if (!x.retry || attempt >= retries) {
+          h.fail(e);
+          e.reported = true;
+          throw e;
+        }
+        h.update(null, tr('не вышло: {r} — пробую снова ({a} из {n})…', { r: msg.split('\n')[0].slice(0, 120), a: attempt + 1, n: retries }));
+        await sleepMs(Math.min(15000, 3000 * attempt));
+      }
+    }
+  }
+  function open() {
+    $('#tasks-panel').classList.remove('hidden');
+    render();
+  }
+  function get(key) {
+    const t = items.find((x) => x.key === key && x.state === 'run');
+    return t ? handle(t) : null;
+  }
+  return { start, run, open, get, render, items };
+})();
+$('#btn-tasks').onclick = () => ($('#tasks-panel').classList.contains('hidden') ? Tasks.open() : $('#tasks-panel').classList.add('hidden'));
+$('#tasks-close').onclick = () => $('#tasks-panel').classList.add('hidden');
+$('#tasks-clear').onclick = () => {
+  for (let i = Tasks.items.length - 1; i >= 0; i--) if (Tasks.items[i].state !== 'run') Tasks.items.splice(i, 1);
+  Tasks.render();
+};
+// Крестик × в каждом окне программы и закрытие по Esc (окно просто скрывается — запущенное продолжается)
+for (const m of document.querySelectorAll('.modal')) {
+  const card = m.querySelector('.modal-card');
+  if (!card || card.querySelector('.modal-x')) continue;
+  const x = document.createElement('button');
+  x.className = 'modal-x ghost tiny';
+  x.textContent = '×';
+  x.title = tr('Закрыть');
+  x.onclick = () => m.classList.add('hidden');
+  card.prepend(x);
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (!$('#tasks-panel').classList.contains('hidden')) return $('#tasks-panel').classList.add('hidden');
+  const open = [...document.querySelectorAll('.modal:not(.hidden)')].pop();
+  if (open && !(document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName))) open.classList.add('hidden');
+});
+
 function show(screen) {
   $$('.screen').forEach((s) => s.classList.toggle('active', s.id === 'screen-' + screen));
   if (screen !== 'editor') video.pause();
@@ -235,12 +468,16 @@ async function installDeps() {
   btn.textContent = tr('Устанавливаю… (несколько минут)');
   log.classList.remove('hidden');
   log.textContent = '';
+  const dt = Tasks.start(tr('Установка утилит (ffmpeg, yt-dlp, whisper)'), { est: 300 });
   const off = api.onDepsLog((s) => {
     log.textContent = (log.textContent + s).slice(-4000);
     log.scrollTop = log.scrollHeight;
+    const line = s.trim().split('\n').pop();
+    if (line) dt.update(null, line.slice(0, 140));
   });
   try {
     const r = await api.installDeps();
+    dt.done(r.terminal ? tr('установка идёт в Терминале') : tr('готово'));
     if (r.terminal) {
       toast(tr('Открыт Терминал с установкой. Когда там появится «Готово!», нажмите «Проверить снова».'), 'ok');
       btn.textContent = tr('Установка идёт в Терминале');
@@ -249,6 +486,7 @@ async function installDeps() {
       refreshHome();
     }
   } catch (e) {
+    dt.fail(e, { silent: true });
     toast(tr('Не удалось установить:\n{msg}', { msg: e.message }), 'err');
     btn.disabled = false;
     btn.textContent = tr('Установить автоматически');
@@ -295,6 +533,8 @@ const STAGES = ['download', 'probe', 'audio', 'transcribe', 'ai', 'faces'];
 
 const jobs = {}; // dir → последнее состояние фоновой обработки
 api.onProgress(({ dir, stage, pct, message, overall, eta, text }) => {
+  const tk = Tasks.get('proc:' + dir);
+  if (tk) tk.update(overall, (message || '') + (eta ? tr(' · осталось ~{t}', { t: fmtTime(eta, false) }) : ''));
   const job = (jobs[dir] = { ...(jobs[dir] || { text: '' }), stage, overall, eta });
   if (text) job.text = (job.text + ' ' + text).slice(-600);
   // строка проекта в списке
@@ -339,7 +579,11 @@ async function runProcessing(dir, name) {
   $('#btn-proc-cancel').classList.remove('hidden');
   $('#btn-proc-bg').classList.remove('hidden');
   try {
-    const p = await api.processProject(dir);
+    // сбой или зависание (8 минут без прогресса) — продолжить с того же этапа, до 3 попыток
+    const p = await Tasks.run(tr('Обработка «{n}»', { n: name || tr('видео') }), (h, attempt) => {
+      if (attempt > 1) toast(tr('Обработка «{n}»: пробую снова ({a} из 3)…', { n: name || '', a: attempt }), 'err');
+      return api.processProject(dir);
+    }, { key: 'proc:' + dir, stallMs: 8 * 60000, kill: () => api.cancelProject(dir), cancel: () => api.cancelProject(dir) });
     delete jobs[dir];
     if (procDir !== dir || !$('#screen-process').classList.contains('active')) {
       // пользователь ушёл с экрана обработки — сообщаем и предлагаем открыть
@@ -352,7 +596,7 @@ async function runProcessing(dir, name) {
     delete jobs[dir];
     if ($('#screen-home').classList.contains('active')) refreshHome();
     if (procDir !== dir || !$('#screen-process').classList.contains('active')) {
-      if (!e.cancelled) toast(tr('Ошибка обработки «{name}»:\n{msg}', { name, msg: e.message }), 'err');
+      if (!e.cancelled && !e.reported) toast(tr('Ошибка обработки «{name}»:\n{msg}', { name, msg: e.message }), 'err');
       return;
     }
     $('#proc-error').textContent = e.cancelled ? tr('Обработка отменена.') : e.message;
@@ -750,7 +994,11 @@ $$('.ai-row button').forEach((b) => (b.onclick = async () => {
     clearTimeout(saveTimer);
     pendingSave = null;
     await api.saveProject(state.project.dir, { clips: state.project.clips, style: state.project.style });
-    const r = await api.clipAction(state.project.dir, c, action);
+    const r = await Tasks.run({ titles: tr('Новые заголовки (ИИ)'), shorten: tr('Сократить клип (ИИ)') }[action] || tr('Сильнее начало (ИИ)'), () => api.clipAction(state.project.dir, c, action), {
+      est: 35,
+      stallMs: 5 * 60000,
+      kill: () => api.cancelKey('ai:' + state.project.dir),
+    });
     if (action === 'titles') {
       const opts = r.titleOptions;
       updateClip({ titleOptions: opts, title: opts[0] || c.title }, { form: true, list: true });
@@ -1737,9 +1985,13 @@ async function exportClips(clips) {
       eta = tr(' · осталось ~{t}', { t: fmtTime(left, false) });
     }
     $('#eb-meta').textContent = tr('Клип {i} из {n} · {p}%{eta}', { i: Math.min(curIdx + 1, clips.length), n: clips.length, p: Math.round(pct), eta });
+    task.update(pct, tr('Клип {i} из {n}', { i: Math.min(curIdx + 1, clips.length), n: clips.length }) + eta);
     api.setExportProgress(pct);
   };
+  const task = Tasks.start(clips.length > 1 ? tr('Экспорт клипов: {n}', { n: clips.length }) : tr('Экспорт клипа'), { key: 'export:' + p.dir, cancel: () => $('#eb-cancel').click() });
+  let lastExportTick = Date.now();
   const off = api.onExportProgress(({ clipId, pct }) => {
+    lastExportTick = Date.now();
     curPct = pct;
     const row = $(`.clip[data-id="${clipId}"] .c-prog`);
     if (row) { row.classList.remove('hidden'); $('i', row).style.width = pct + '%'; }
@@ -1780,7 +2032,29 @@ async function exportClips(clips) {
       const frames = ready.frames;
       if (exportQueue.cancelled) break;
       prep = prepare(ids[curIdx + 1]).catch(() => null);
-      const res = await api.exportClip({ dir: p.dir, clip: c, index: p.clips.indexOf(c), frames, key: 'export:' + p.dir, style: p.style });
+      // сбой ffmpeg или зависание (3 минуты без прогресса) — ещё раз, до 3 попыток
+      let res;
+      for (let attempt = 1; ; attempt++) {
+        lastExportTick = Date.now();
+        let stalled = false;
+        const watch = setInterval(() => {
+          if (Date.now() - lastExportTick > 3 * 60000) {
+            stalled = true;
+            api.cancelExport('export:' + p.dir);
+          }
+        }, 5000);
+        try {
+          res = await api.exportClip({ dir: p.dir, clip: c, index: p.clips.indexOf(c), frames, key: 'export:' + p.dir, style: p.style });
+          clearInterval(watch);
+          break;
+        } catch (e) {
+          clearInterval(watch);
+          if (exportQueue.cancelled || ((e.cancelled || /Отменено/.test(e.message)) && !stalled)) throw e;
+          if (attempt >= 3 || !explainError(e.message).retry) throw e;
+          task.update(null, tr('клип «{t}»: {e} — пробую снова ({a} из 3)…', { t: c.title || '', e: stalled ? tr('завис') : e.message.split('\n')[0].slice(0, 100), a: attempt + 1 }));
+          await sleepMs(3000);
+        }
+      }
       const out = res.path;
       const cur = p.clips.find((x) => x.id === ids[curIdx]);
       if (cur) {
@@ -1810,13 +2084,19 @@ async function exportClips(clips) {
       api.writeReport(p.dir, p.style, reportMarkdown()).catch(() => {});
       if (!exportQueue.cancelled) showReport();
     }
-    if (exportQueue.cancelled) toast(tr('Экспорт остановлен. Готово клипов: {n}', { n: done }), 'err');
-    else {
+    if (exportQueue.cancelled) {
+      task.cancelled();
+      toast(tr('Экспорт остановлен. Готово клипов: {n}', { n: done }), 'err');
+    } else {
+      task.done(tr('готово клипов: {n}', { n: done }));
       toast(tr('Готово: экспортировано клипов — {n}', { n: done }), 'ok', { label: tr('Показать в Finder'), fn: () => api.showInFolder(lastPath) });
       api.notify({ title: tr('Экспорт готов'), body: tr('{name}: клипов — {n}', { name: p.name, n: done }), dir: p.dir });
     }
   } catch (e) {
-    toast(e.cancelled ? tr('Экспорт остановлен. Готово клипов: {n}', { n: done }) : tr('Ошибка экспорта:\n{msg}', { msg: e.message }), 'err');
+    if (e.cancelled || exportQueue.cancelled) {
+      task.cancelled();
+      toast(tr('Экспорт остановлен. Готово клипов: {n}', { n: done }), 'err');
+    } else task.fail(e);
   } finally {
     off();
     api.setExportProgress(null);
@@ -1861,10 +2141,12 @@ function setAiMode(m) {
     : tr('ИИ выбирает указанное число самых ярких моментов нужной длины: реакции, смешное, неожиданное.');
 }
 $$('#ai-mode button').forEach((b) => (b.onclick = () => setAiMode(b.dataset.v)));
-api.onAiProgress(({ dir, pct }) => {
-  if (state.project && state.project.dir === dir && !$('#modal-ai').classList.contains('hidden')) {
-    $('#ai-status').textContent = tr('ИИ нарезает всё видео на законченные куски… {p}%', { p: Math.round(pct) });
-  }
+api.onAiProgress(({ dir, pct, phase }) => {
+  const msg = phase === 'faces' ? tr('подбираю кадр 9:16 (лица)… {p}%', { p: Math.round(pct) }) : tr('ИИ нарезает всё видео на законченные куски… {p}%', { p: Math.round(pct) });
+  const tk = Tasks.get('ai:' + dir);
+  // лица — последние 10% задачи
+  if (tk) tk.update(phase === 'faces' ? 90 + pct / 10 : Math.min(90, pct * 0.9), msg);
+  if (state.project && state.project.dir === dir && !$('#modal-ai').classList.contains('hidden')) $('#ai-status').textContent = msg;
 });
 $('#ai-cancel').onclick = () => $('#modal-ai').classList.add('hidden');
 $('#ai-run').onclick = async () => {
@@ -1883,14 +2165,22 @@ $('#ai-run').onclick = async () => {
       $('#ai-status').textContent = '';
       return;
     }
-    const clips = await api.findClips(p.dir, {
-      mode: aiMode,
-      count: Number($('#ai-count').value),
-      minDuration: minD,
-      maxDuration: maxD,
-      hint: $('#ai-hint').value.trim(),
-      append: aiMode === 'whole' ? false : $('#ai-append').checked,
-    });
+    const nWant = Number($('#ai-count').value);
+    const clips = await Tasks.run(
+      aiMode === 'whole' ? tr('Нарезка всего видео: {n} клипов', { n: nWant }) : tr('Поиск {n} моментов (ИИ)', { n: nWant }),
+      (h, attempt) => {
+        h.update(null, attempt > 1 ? tr('пробую снова…') : tr('ИИ читает транскрипт…'));
+        return api.findClips(p.dir, {
+          mode: aiMode,
+          count: nWant,
+          minDuration: minD,
+          maxDuration: maxD,
+          hint: $('#ai-hint').value.trim(),
+          append: aiMode === 'whole' ? false : $('#ai-append').checked,
+        });
+      },
+      { key: 'ai:' + p.dir, est: aiMode === 'whole' ? 50 * Math.max(1, Math.ceil((p.duration || 600) / 480)) : 50 + nWant * 4, stallMs: 8 * 60000, kill: () => api.cancelKey('ai:' + p.dir), cancel: () => api.cancelKey('ai:' + p.dir) }
+    );
     p.cutMode = aiMode;
     // запомнить выбор для следующих раз
     const want = Number($('#ai-count').value);
@@ -2021,7 +2311,7 @@ function renderWhisperList() {
       dl.textContent = '…';
       $('.bar', row).classList.remove('hidden');
       try {
-        await api.downloadModel(row.dataset.file);
+        await Tasks.run(tr('Скачивание модели {m}', { m: row.dataset.file }), () => api.downloadModel(row.dataset.file), { key: 'model:' + row.dataset.file, stallMs: 3 * 60000 });
         state.deps = await api.checkDeps();
         selectedWhisper = row.dataset.file;
         renderWhisperList();
@@ -2035,6 +2325,8 @@ function renderWhisperList() {
   });
 }
 api.onModelProgress(({ file, pct }) => {
+  const tk = Tasks.get('model:' + file);
+  if (tk) tk.update(pct, tr('скачано {p}%', { p: Math.round(pct) }));
   const bar = $(`.wm[data-file="${file}"] .bar i`);
   if (bar) bar.style.width = pct + '%';
 });
@@ -2486,8 +2778,15 @@ function renderAutoRun() {
   $('#plan-run').classList.toggle('hidden', !r);
   if (!r) return;
   const n = r.rows.filter((x) => x.state === 'ok').length;
+  if (r.task && r.running) {
+    const all = r.rows.filter((x) => x.state !== 'skip' || x.note === tr('остановлено')).length;
+    const fin = r.rows.filter((x) => ['ok', 'fail', 'unsure'].includes(x.state)).length;
+    const cur = r.rows.filter((x) => x.state === 'run').map((x) => '«' + (x.clip.title || '') + '»: ' + (x.note || '')).join(' · ');
+    r.task.update((fin / Math.max(1, all)) * 100, tr('готово {n} из {m}', { n: fin, m: all }) + (cur ? ' — ' + cur.slice(0, 160) : ''));
+  }
   $('#plan-run-title').textContent = r.running ? tr('Выкладываю по плану: {n} из {m}', { n, m: r.rows.filter((x) => x.state !== 'skip').length }) : tr('Готово: запланировано {n}', { n });
   $('#plan-run-stop').classList.toggle('hidden', !r.running);
+  $('#plan-run-stopnow').classList.toggle('hidden', !r.running);
   const icon = { wait: '⏳', run: '▶️', ok: '✅', fail: '⚠️', skip: '—', unsure: '❔' };
   $('#plan-run-table').innerHTML = r.rows
     .map((x) => `<tr class="${x.state === 'fail' ? 'warn' : ''}"><td>${icon[x.state] || ''}</td><td>${esc(x.clip.plan ? fmtPlan(x.clip.plan) : '')}</td><td class="pl-hook">${esc(x.clip.title || '')}</td><td class="small ${x.state === 'fail' ? 'warn' : 'muted'}">${esc(x.note || '')}</td></tr>`)
@@ -2499,6 +2798,15 @@ $('#plan-run-stop').onclick = () => {
   $('#plan-run-stop').disabled = true;
   toast(tr('Остановлю после текущего клипа'), 'ok');
 };
+// Остановить сразу: закрыть окна очереди, где «Запланировать» ещё не нажата; уже отправленное остаётся
+async function stopAutoNow() {
+  if (!autoRun || !autoRun.running) return;
+  autoRun.stop = true;
+  $('#plan-run-stop').disabled = true;
+  const n = await api.stopAutoPublish().catch(() => 0);
+  toast(tr('Публикация остановлена. Закрыто окон загрузки: {n}. Уже запланированное в TikTok остаётся.', { n }), 'ok');
+}
+$('#plan-run-stopnow').onclick = stopAutoNow;
 async function startAutoPlan() {
   if (autoRun && autoRun.running) return toast(tr('Очередь уже идёт'), 'err');
   const p = state.project;
@@ -2562,6 +2870,8 @@ async function startAutoPlan() {
   autoRun = { rows, running: true, stop: false };
   $('#plan-run-stop').disabled = false;
   renderAutoRun();
+  const qTask = Tasks.start(tr('Публикация по плану в TikTok: {n}', { n: go.length }), { key: 'autoq', cancel: () => stopAutoNow() });
+  autoRun.task = qTask;
   let fails = 0;
   // до 3 клипов одновременно: каждый ждёт проверку контента TikTok (~10 минут)
   const queue = [...go];
@@ -2588,12 +2898,28 @@ async function startAutoPlan() {
     row.note = tr('загружаю в TikTok…');
     renderAutoRun();
     await flushSave();
+    // сбой до нажатия «Запланировать» — ещё раз, до 3 попыток (после нажатия не повторяем: ролик мог уйти)
     let res;
-    try {
-      res = await api.publishAuto('tt', c.exportedPath, { texts: publishTexts(c, 'tt'), fill: publishFill(c, 'tt'), plan: c.plan, clipId: c.id, profile: prof });
-    } catch (e) {
-      res = { ok: false, note: e.message };
+    const ck = Tasks.start(tr('TikTok: «{t}»', { t: c.title || '' }), { key: 'auto:tt:' + c.id, msg: tr('загружаю…') });
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        res = await api.publishAuto('tt', c.exportedPath, { texts: publishTexts(c, 'tt'), fill: publishFill(c, 'tt'), plan: c.plan, clipId: c.id, profile: prof });
+      } catch (e) {
+        res = { ok: false, note: e.message };
+      }
+      if (res.ok || res.unsure || autoRun.stop) break;
+      // предупреждение TikTok, прошедшее время, несовпадение подписи — повтор не поможет
+      if (/предупредил|попередив|прошло|минул|меньше 20|менше 20|не совпала|не збігся|закрыли|закрили|warned/i.test(res.note || '')) break;
+      if (attempt < 3) {
+        row.note = tr('не вышло: {r} — пробую снова ({a} из 3)…', { r: (res.note || '').slice(0, 100), a: attempt + 1 });
+        ck.update(null, row.note);
+        renderAutoRun();
+        await sleepMs(5000);
+      }
     }
+    if (res.ok) ck.done(res.dry ? res.note : tr('TikTok принял — проверяю'));
+    else if (res.unsure) ck.update(null, res.note);
+    else ck.fail(new Error(res.note || tr('не получилось')), { silent: true });
     if (!res.ok && !res.unsure) {
       row.state = 'fail';
       row.note = res.note || tr('не получилось');
@@ -2636,6 +2962,7 @@ async function startAutoPlan() {
     }
     renderAutoRun();
     renderClipList();
+    if (ck.task.state === 'run') (row.state === 'ok' ? ck.done(row.note) : ck.fail(new Error(row.note), { silent: true }));
    }
   };
   await Promise.all([worker(), worker(), worker()]);
@@ -2644,6 +2971,13 @@ async function startAutoPlan() {
   renderAutoRun();
   renderPlanTable();
   renderClipList();
+  {
+    const okN = rows.filter((x) => x.state === 'ok').length;
+    const bad = rows.filter((x) => x.state === 'fail' || x.state === 'unsure');
+    if (autoRun.stop && okN < go.length) qTask.cancelled();
+    else if (bad.length) qTask.fail(new Error(tr('запланировано {n} из {m}; не вышло: {b}', { n: okN, m: go.length, b: bad.map((x) => '«' + (x.clip.title || '') + '» — ' + (x.note || '')).join('; ').slice(0, 400) })));
+    else qTask.done(tr('запланировано {n}', { n: okN }));
+  }
   if (curClip()) fillPublish(curClip());
   const done = rows.filter((x) => x.state === 'ok').length;
   toast(tr('Пакетная публикация: запланировано {n} из {m}', { n: done, m: go.length }), done === go.length ? 'ok' : 'err');
@@ -2732,6 +3066,7 @@ for (const row of $$('#publish .pub-row')) {
     try {
       await flushSave();
       await api.publishOpen(pf, c.exportedPath, { texts: publishTexts(c, pf), fill: publishFill(c, pf), plan: c.plan || null, clipId: c.id, profile: projProfile() });
+      Tasks.start(tr('Загрузка в {p}: «{t}»', { p: PF_NAME[pf], t: c.title || '' }), { key: 'pub:' + pf + ':' + c.id, msg: tr('открываю страницу загрузки…') });
       openedPlan.set(c.id, c.plan || null);
       openedText.set(c.id, textSig(c));
       toast(tr('Окно загрузки открыто. Если нужно — войдите в аккаунт, видео прикрепится само.'), 'ok');
@@ -2755,9 +3090,25 @@ for (const row of $$('#publish .pub-row')) {
     fillPublish(c);
   };
 }
-api.onPublish(({ platform, type, clipId }) => {
+api.onPublish(({ platform, type, clipId, text, auto }) => {
   const name = { tt: 'TikTok', yt: 'YouTube Shorts' }[platform];
   const c = state.project && state.project.clips.find((x) => x.id === clipId);
+  // что сейчас происходит в окне загрузки — в центр задач и в строку очереди
+  const tk = Tasks.get((auto ? 'auto:' : 'pub:') + platform + ':' + clipId);
+  if (type === 'state' && text) {
+    if (tk) tk.update(null, text);
+    if (auto && autoRun) {
+      const row = autoRun.rows.find((r) => r.clip.id === clipId && r.state === 'run');
+      if (row) {
+        row.note = text;
+        renderAutoRun();
+      }
+    }
+    return;
+  }
+  if (tk && type === 'attached') tk.update(null, tr('видео прикреплено'));
+  if (tk && type === 'posted') tk.done(tr('отмечено «выложено»'));
+  if (tk && type === 'closed' && !auto) tk.done(tr('окно закрыто'));
   if (type === 'attached') toast(tr('{p}: видео прикреплено.', { p: name }), 'ok');
   if (type === 'posted' && c) {
     c.posted = { ...(c.posted || {}), [platform]: true };
@@ -3152,7 +3503,8 @@ $('#cp-rules-text').oninput = () => {
 };
 $('#cp-banner-file').onclick = async () => {
   try {
-    const c = await api.pickCampaignBanner(state.campaign.id);
+    const id = state.campaign.id;
+    const c = await api.pickCampaignBanner(id).then((r) => r);
     if (c) {
       state.campaign = c;
       applyCampaign();
@@ -3171,7 +3523,7 @@ $('#cp-parse').onclick = async () => {
   $('#cp-parse').disabled = true;
   $('#cp-parse-status').textContent = tr('ИИ читает правила… обычно 20–60 секунд.');
   try {
-    state.campaign = await api.parseCampaign(c.id);
+    state.campaign = await Tasks.run(tr('Разбор правил «{n}» (ИИ)', { n: c.name }), () => api.parseCampaign(c.id), { est: 40, stallMs: 5 * 60000, kill: () => api.cancelKey('campaign:' + c.id) });
     applyCampaign();
     $('#cp-parse-status').textContent = tr('Готово. Проверьте пункты и нажмите «Утвердить правила».');
   } catch (e) {
@@ -3233,7 +3585,8 @@ function renderProfiles() {
     .map(
       (pr) => `<div class="prof-card ${pr.id === profInfo.active ? 'cur' : ''}" data-id="${pr.id}">
       <div class="row gap prof-head"><input class="prof-name" type="text" maxlength="40" value="${esc(pr.name)}" />
-        ${pr.id === profInfo.active ? `<span class="badge ready">${tr('текущий')}</span>` : `<button class="ghost tiny" data-use>${tr('Перейти')}</button>`}</div>
+        ${pr.id === profInfo.active ? `<span class="badge ready">${tr('текущий')}</span>` : `<button class="ghost tiny" data-use>${tr('Перейти')}</button>`}
+        ${profInfo.list.length > 1 ? `<button class="ghost tiny danger" data-remove title="${esc(tr('Удалить профиль'))}">${tr('Удалить')}</button>` : ''}</div>
       ${['tt', 'yt']
         .map(
           (pf) => `<div class="prof-acc" data-pf="${pf}"><b>${PF_NAME[pf]}</b><span class="small">${accountText(pr, pf)}</span>
@@ -3251,6 +3604,19 @@ function renderProfiles() {
       if (!inp.value.trim()) inp.value = profById(id).name;
       profInfo = await api.renameProfile(id, inp.value);
       renderProfileBar();
+    };
+    const rm = $('[data-remove]', card);
+    if (rm) rm.onclick = async () => {
+      // подтверждение и перенос проектов — в главном процессе (там видно, сколько проектов затронет)
+      try {
+        const wasCur = profInfo.active;
+        profInfo = await api.removeProfile(id);
+        renderProfileBar();
+        renderProfiles();
+        if (wasCur !== profInfo.active && !$('#screen-editor').classList.contains('active')) refreshHome();
+      } catch (e) {
+        toast(e.message, 'err');
+      }
     };
     const use = $('[data-use]', card);
     if (use) use.onclick = async () => {
@@ -3283,6 +3649,24 @@ function renderProfiles() {
   }
 }
 
+$('#prof-add').onclick = async () => {
+  try {
+    profInfo = await api.addProfile(tr('Новый профиль'));
+    renderProfileBar();
+    renderProfiles();
+    if (!$('#screen-editor').classList.contains('active')) refreshHome();
+    // сразу дать переименовать новый (он стал текущим и стоит последним)
+    const inputs = $$('#prof-cards .prof-name');
+    const last = inputs[inputs.length - 1];
+    if (last) {
+      last.focus();
+      last.select();
+    }
+    toast(tr('Профиль добавлен. Назовите его и войдите в TikTok / YouTube.'), 'ok');
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+};
 $('#btn-profiles').onclick = async () => {
   await loadProfiles();
   renderProfiles();
@@ -3343,11 +3727,11 @@ async function refreshStats() {
   btn.disabled = true;
   btn.textContent = tr('Обновляю…');
   try {
-    statsCache[id] = await api.refreshStats(id, pf);
+    statsCache[id] = await Tasks.run(tr('Статистика {p}', { p: PF_NAME[pf] }), () => api.refreshStats(id, pf), { est: 20, key: 'stats:' + id + pf });
     await loadProfiles();
     if (profInfo.active === id) renderStats(statsCache[id]);
   } catch (e) {
-    toast(e.message, 'err');
+    if (!e.reported) toast(e.message, 'err');
   }
   btn.disabled = false;
   btn.textContent = tr('Обновить');

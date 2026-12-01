@@ -327,7 +327,7 @@ handle('ai:findClips', async (dir, opts) => {
     if (opts && opts.mode === 'moments') p.cutMode = 'moments';
   }
   projects.save(p);
-  await projects.frameClips(p, () => {}, 'ai:' + dir);
+  await projects.frameClips(p, (pct) => send('ai:progress', { dir, pct, phase: 'faces' }), 'ai:' + dir);
   return p.clips;
 });
 
@@ -366,7 +366,7 @@ handle('export:report', (dir, style, md) => {
 handle('publish:open', (platform, file, opts) => {
   if (!file || !fs.existsSync(file)) throw new Error(tr('Файл клипа не найден — экспортируйте его заново'));
   const clipId = opts && opts.clipId;
-  return publish.open(platform, file, opts, (type) => win && !win.isDestroyed() && win.webContents.send('publish-event', { platform, type, clipId }));
+  return publish.open(platform, file, opts, (type, data) => win && !win.isDestroyed() && win.webContents.send('publish-event', { platform, type, clipId, text: data && data.text, ok: data && data.ok }));
 });
 // Пакетная публикация: окно загрузки само проверяет подпись и время и нажимает «Запланировать».
 // Ответ — когда TikTok принял публикацию или когда что-то не сошлось (тогда окно остаётся открытым).
@@ -381,6 +381,8 @@ handle('publish:auto', (platform, file, opts) => {
       resolve(r);
     };
     publish.open(platform, file, { ...opts, auto: true }, (type, data) => {
+      // что сейчас делает окно — в программу (строка очереди, центр задач)
+      if (type === 'state') send('publish-event', { platform, type, clipId: opts && opts.clipId, text: data && data.text, auto: true });
       if (type === 'auto-done' || type === 'auto-failed') fin(data);
       else if (type === 'closed') fin(data || { ok: false, note: tr('окно загрузки закрыли раньше, чем всё закончилось') });
     });
@@ -407,7 +409,46 @@ handle('profiles:setActive', (id) => {
 handle('profiles:rename', (id, name) => {
   const s = settings.load();
   const list = profiles.list(s).map((p) => (p.id === id ? { ...p, name: String(name || '').trim().slice(0, 40) } : p));
-  settings.save({ profiles: list.map(({ id: i, name: n }) => ({ id: i, name: n })) });
+  settings.save({ profiles: list.map(({ id: i, name: n }) => ({ id: i, name: n })), profilesCustom: Boolean(s.profilesCustom) });
+  return profilesInfo();
+});
+handle('profiles:add', (name) => {
+  const id = profiles.add(name);
+  settings.save({ activeProfile: id });
+  return profilesInfo();
+});
+// Удалить профиль: спросить, выйти из его аккаунтов, перенести его проекты в другой профиль
+handle('profiles:remove', async (id) => {
+  const s = settings.load();
+  const all = profiles.list(s);
+  const pr = all.find((p) => p.id === id);
+  if (!pr) return profilesInfo();
+  if (all.length <= 1) throw new Error(tr('Нельзя удалить единственный профиль'));
+  const target = all.find((p) => p.id !== id);
+  const mine = projects.listAll(s.outputDir).filter((p) => profiles.valid(p.profile) === id);
+  // AICLIPPER_TEST_YES — только для проверки из исходников: ответить «Удалить» без окна
+  const r = process.env.AICLIPPER_TEST_YES && !app.isPackaged ? { response: 0 } : await dialog.showMessageBox(win, {
+    type: 'warning',
+    buttons: [tr('Удалить'), tr('Отмена')],
+    defaultId: 1,
+    cancelId: 1,
+    message: tr('Удалить профиль «{n}»?', { n: pr.name }),
+    detail:
+      tr('Вход в TikTok и YouTube в этом профиле будет стёрт.') +
+      (mine.length ? '\n' + tr('Его проекты ({k}) перейдут в профиль «{t}» — сами проекты и клипы не удаляются.', { k: mine.length, t: target.name }) : ''),
+  });
+  if (r.response !== 0) return profilesInfo();
+  for (const it of mine) {
+    try {
+      const p = projects.load(it.dir);
+      p.profile = target.id;
+      projects.save(p);
+    } catch {}
+  }
+  await profiles.remove(id);
+  try {
+    fs.rmSync(path.join(app.getPath('userData'), 'stats', id + '.json'), { force: true });
+  } catch {}
   return profilesInfo();
 });
 handle('profiles:login', (id, pf) => profiles.login(id, pf, () => send('profiles-changed', { id, pf })));
@@ -471,6 +512,7 @@ handle('stats:refresh', async (id, pf) => {
 
 // клип поменяли, пока окно загрузки открыто (время, подпись) — окно подхватывает новое
 handle('publish:update', (clipId, patch) => publish.update(clipId, patch));
+handle('publish:stopAuto', () => publish.stopAuto());
 handle('publish:browser', (platform, file, text, planned) => {
   if (text) require('electron').clipboard.writeText(text);
   publish.openInBrowser(platform, planned);

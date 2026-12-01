@@ -23,6 +23,7 @@ const DEFAULTS = {
   customStyles: [], // свои шаблоны субтитров: [{ name, style }]
   profiles: [], // [{ id: 'p1'|'p2'|'p3', name }] — свои названия профилей
   activeProfile: 'p1',
+  profilesCustom: false, // true — список профилей правили (добавляли/удаляли)
   cutMode: 'moments', // как резать новые видео: moments — лучшие моменты, whole — всё видео целиком
   activeCampaign: null, // кампания для новых видео (id из campaigns/)
   fillerPath: '', // «Игра снизу»: видео с геймплеем, которое подкладывается под подкаст

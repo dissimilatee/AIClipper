@@ -337,3 +337,19 @@ input[type=date], input[type=datetime-local] { color-scheme: dark; }
 .sub-row .sub-t { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 42px; }
 .sub-row input { flex: 1; padding: 5px 8px; font-size: 13px; }
 #transcript span.gone { opacity: 0.35; }
+/* центр задач */
+.grow { flex: 1; }
+#btn-tasks.busy { color: var(--accent, #7c3aed); }
+#btn-tasks.bad { color: var(--err); }
+.tasks-panel { position: fixed; top: 44px; right: 12px; width: 420px; max-height: 70vh; overflow: auto; z-index: 900; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; box-shadow: 0 10px 40px rgba(0,0,0,.45); }
+.tp-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.tp-item { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--panel2); }
+.tp-item.fail { border-color: var(--err); }
+.tp-item.ok b { color: var(--muted); }
+.tp-item .bar { height: 5px; margin: 6px 0 4px; }
+.tp-item .bar i.indet { opacity: .35; animation: tp-pulse 1.2s ease-in-out infinite; }
+@keyframes tp-pulse { 50% { opacity: .9; } }
+.tp-hint { margin-top: 4px; color: var(--warn); }
+.tp-item .warn { color: var(--err); }
+.modal-card { position: relative; }
+.modal-x { position: absolute; top: 10px; right: 10px; font-size: 18px; line-height: 1; padding: 4px 9px; z-index: 2; }

@@ -8,7 +8,7 @@
 </head>
 <body>
   <div id="update-bar" class="update-bar hidden"><span id="ub-text"></span><button id="ub-notes" class="ghost tiny">Что нового</button><button id="ub-dl" class="primary tiny">Скачать</button><button id="ub-close" class="ghost tiny">✕</button></div>
-  <div id="titlebar"><span class="logo">✂︎ AIClipper <span id="app-ver" class="app-ver"></span></span><div class="tb-right"><label class="prof-pick" title="Профиль: свои проекты и свои аккаунты площадок">👤 <select id="prof-select"></select></label><button id="btn-profiles" class="ghost small">Профили и аккаунты</button><button id="btn-stats" class="ghost small">📊 Статистика</button><button id="btn-settings" class="ghost small" title="Настройки">⚙︎ Настройки</button></div></div>
+  <div id="titlebar"><span class="logo">✂︎ AIClipper <span id="app-ver" class="app-ver"></span></span><div class="tb-right"><button id="btn-tasks" class="ghost small hidden" title="Задачи">✓</button><label class="prof-pick" title="Профиль: свои проекты и свои аккаунты площадок">👤 <select id="prof-select"></select></label><button id="btn-profiles" class="ghost small">Профили и аккаунты</button><button id="btn-stats" class="ghost small">📊 Статистика</button><button id="btn-settings" class="ghost small" title="Настройки">⚙︎ Настройки</button></div></div>
 
   <!-- ===== Главный экран ===== -->
   <section id="screen-home" class="screen active">
@@ -431,14 +431,14 @@
       <label class="chk small"><input id="plan-only-exp" type="checkbox" checked /> только экспортированные</label>
     </div>
     <div class="report-wrap"><table class="report" id="plan-table"></table></div>
-    <div id="plan-run" class="plan-run hidden"><div class="row gap"><b id="plan-run-title"></b><span class="grow"></span><button id="plan-run-stop" class="ghost small">Остановить после текущего</button></div>
+    <div id="plan-run" class="plan-run hidden"><div class="row gap"><b id="plan-run-title"></b><span class="grow"></span><button id="plan-run-stop" class="ghost small">Остановить после текущего</button><button id="plan-run-stopnow" class="danger small">⏹ Остановить сейчас</button></div>
       <div class="report-wrap"><table class="report" id="plan-run-table"></table></div></div>
     <p class="small muted">«Выложить по плану в TikTok» — программа сама по очереди загрузит выбранные клипы в TikTok аккаунта этого профиля, впишет подпись, поставит время и нажмёт «Запланировать»; дальше TikTok опубликует их в своё время, даже если компьютер выключен. Перед каждым нажатием подпись и время на странице сверяются с программой — если что-то не совпало, клип не публикуется, а окно остаётся открытым. YouTube пока — кнопкой «Загрузить» у клипа.</p>
     <div class="row gap end"><button id="plan-clear" class="ghost">Убрать время у выбранных</button><button id="plan-make" class="ghost">Распределить выбранные</button><button id="plan-auto" class="ghost">🚀 Выложить по плану в TikTok</button><button id="plan-close" class="primary">Готово</button></div></div></div>
   <div id="modal-profiles" class="modal hidden"><div class="modal-card wide"><h2>Профили и аккаунты</h2>
     <p class="small muted">У каждого профиля свои проекты и свой вход в TikTok и YouTube. Клип всегда загружается в аккаунт профиля, к которому относится его проект, — даже если сейчас выбран другой. Название профиля можно поменять прямо в поле.</p>
     <div id="prof-cards" class="prof-cards"></div>
-    <div class="row gap end"><button id="prof-close" class="primary">Готово</button></div></div></div>
+    <div class="row gap end"><button id="prof-add" class="ghost">＋ Добавить профиль</button><span class="grow"></span><button id="prof-close" class="primary">Готово</button></div></div></div>
   <div id="modal-stats" class="modal hidden"><div class="modal-card wide"><h2 id="stats-title">Статистика</h2>
     <div class="row gap stats-top"><div id="stats-tabs" class="seg"><button data-pf="tt" class="on">TikTok</button><button data-pf="yt">YouTube</button></div>
       <span id="stats-acc" class="small muted"></span><span class="grow"></span>
@@ -448,6 +448,7 @@
     <div class="report-wrap"><table class="report" id="stats-table"></table></div>
     <p class="small muted">Данные берутся из TikTok Studio и YouTube Studio аккаунта этого профиля (как вы их видите сами); программа ничего там не меняет. Нажмите на ролик, чтобы открыть его.</p>
     <div class="row gap end"><button id="stats-close" class="primary">Закрыть</button></div></div></div>
+  <div id="tasks-panel" class="tasks-panel hidden"><div class="row gap"><b class="grow">Задачи</b><button id="tasks-clear" class="ghost tiny">Убрать завершённые</button><button id="tasks-close" class="ghost tiny">×</button></div><div class="tp-list"></div></div>
   <div id="help-tip" class="help-tip hidden"></div>
   <div id="toasts"></div>
   <video id="video" preload="auto" playsinline></video>

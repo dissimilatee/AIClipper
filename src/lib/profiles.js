@@ -14,13 +14,46 @@ const DEFAULT_NAMES = {
   en: ['Game clips', 'Podcasts', 'Other'],
 };
 
+// Список профилей: сначала три стандартных; после первого добавления/удаления — ровно то, что сохранено
+// (profilesCustom). Id нового профиля — «p» + случайные символы, у каждого своя сессия.
+const ID_RE = /^p[a-z0-9]{1,24}$/;
 function list(s = settings.load()) {
   const names = DEFAULT_NAMES[s.uiLang] || DEFAULT_NAMES.en;
-  const saved = Array.isArray(s.profiles) ? s.profiles : [];
+  const saved = (Array.isArray(s.profiles) ? s.profiles : []).filter((x) => x && ID_RE.test(x.id));
+  if (s.profilesCustom && saved.length) {
+    return saved.map((p) => {
+      const i = DEFAULT_IDS.indexOf(p.id);
+      return { id: p.id, name: String(p.name || '').trim() || (i >= 0 ? names[i] : tr('Профиль')) };
+    });
+  }
   return DEFAULT_IDS.map((id, i) => {
-    const p = saved.find((x) => x && x.id === id) || {};
+    const p = saved.find((x) => x.id === id) || {};
     return { id, name: String(p.name || '').trim() || names[i] };
   });
+}
+const saveList = (l) => settings.save({ profiles: l.map(({ id, name }) => ({ id, name })), profilesCustom: true });
+
+function add(name) {
+  const l = list();
+  const id = 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  l.push({ id, name: String(name || '').trim().slice(0, 40) || tr('Новый профиль') });
+  saveList(l);
+  return id;
+}
+
+// Удалить профиль: выйти из всех площадок и стереть его сессию. Проекты переносит вызывающий код.
+async function remove(id) {
+  const l = list();
+  if (l.length <= 1) throw new Error(tr('Нельзя удалить единственный профиль'));
+  if (!l.some((p) => p.id === id)) return l[0].id;
+  const ses = sessionFor(id);
+  await ses.clearStorageData().catch(() => {});
+  await ses.clearCache().catch(() => {});
+  const rest = l.filter((p) => p.id !== id);
+  saveList(rest);
+  const s = settings.load();
+  if (s.activeProfile === id) settings.save({ activeProfile: rest[0].id });
+  return rest[0].id;
 }
 
 function active(s = settings.load()) {
@@ -28,8 +61,14 @@ function active(s = settings.load()) {
   return all.find((p) => p.id === s.activeProfile) || all[0];
 }
 
-const valid = (id) => (DEFAULT_IDS.includes(id) ? id : DEFAULT_IDS[0]);
-const partition = (id) => (valid(id) === 'p1' ? LEGACY : 'persist:publish-' + valid(id));
+const valid = (id) => {
+  const l = list();
+  return l.some((p) => p.id === id) ? id : l[0].id;
+};
+const partition = (id) => {
+  const v = valid(id);
+  return v === 'p1' ? LEGACY : 'persist:publish-' + v;
+};
 
 // Google не пускает войти из «встроенного браузера» с Electron в user agent — даём обычный Chrome
 let cleanUa = null;
@@ -126,4 +165,4 @@ async function logout(id, pf) {
   return true;
 }
 
-module.exports = { list, active, valid, partition, sessionFor, status, login, logout, popupHandler, PLATFORMS };
+module.exports = { list, add, remove, active, valid, partition, sessionFor, status, login, logout, popupHandler, PLATFORMS };

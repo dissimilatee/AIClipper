@@ -529,7 +529,12 @@ function open(platform, file, opts = {}, onEvent = () => {}) {
   // окна входа (Google, Apple, Facebook…) открываем рядом в той же сессии
   wc.setWindowOpenHandler(profiles.popupHandler(prof.id));
 
-  const setState = (text, ok = false) => !bar.webContents.isDestroyed() && bar.webContents.send('pubbar-state', { text, ok });
+  const setState = (text, ok = false) => {
+    if (!bar.webContents.isDestroyed()) bar.webContents.send('pubbar-state', { text, ok });
+    try {
+      onEvent('state', { text, ok });
+    } catch {}
+  };
   // панель всегда показывает текущие подпись и время клипа (их можно поменять в программе, пока окно открыто)
   const sendInit = () => {
     if (bar.webContents.isDestroyed()) return;
@@ -625,6 +630,7 @@ function open(platform, file, opts = {}, onEvent = () => {}) {
           // пакетная публикация: проверить всё ещё раз, нажать «Запланировать», закрыть окно
           let res;
           const ctx = {};
+          sess.ctx = ctx;
           try {
             res = platform === 'tt' ? await submitTikTok(wc, opts.fill, opts.plan, setState, ctx) : { ok: false, note: 'unsupported' };
           } catch (e) {
@@ -651,6 +657,8 @@ function open(platform, file, opts = {}, onEvent = () => {}) {
   const timer = setInterval(tick, 1500);
   const sess = {
     win,
+    auto: Boolean(opts.auto),
+    ctx: null,
     bar,
     site,
     file,
@@ -706,4 +714,15 @@ function update(clipId, patch) {
   return n;
 }
 
-module.exports = { open, update, openInBrowser, attachFile, planInfo, snapPlan, PAGES };
+// «Остановить публикацию»: закрыть окна очереди, где «Запланировать» ещё не нажата (уже нажатые не трогаем)
+function stopAuto() {
+  let n = 0;
+  for (const s of Object.values(sessions)) {
+    if (!s.auto || s.win.isDestroyed() || (s.ctx && s.ctx.clicked)) continue;
+    s.win.close();
+    n++;
+  }
+  return n;
+}
+
+module.exports = { open, update, stopAuto, openInBrowser, attachFile, planInfo, snapPlan, PAGES };
