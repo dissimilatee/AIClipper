@@ -366,26 +366,43 @@ handle('export:report', (dir, style, md) => {
 handle('publish:open', (platform, file, opts) => {
   if (!file || !fs.existsSync(file)) throw new Error(tr('Файл клипа не найден — экспортируйте его заново'));
   const clipId = opts && opts.clipId;
-  return publish.open(platform, file, opts, (type, data) => win && !win.isDestroyed() && win.webContents.send('publish-event', { platform, type, clipId, text: data && data.text, ok: data && data.ok }));
+  publish.open(platform, file, opts, (type, data) => win && !win.isDestroyed() && win.webContents.send('publish-event', { platform, type, clipId, text: data && data.text, ok: data && data.ok }));
+  return true;
 });
 // Пакетная публикация: окно загрузки само проверяет подпись и время и нажимает «Запланировать».
 // Ответ — когда TikTok принял публикацию или когда что-то не сошлось (тогда окно остаётся открытым).
 handle('publish:auto', (platform, file, opts) => {
   if (!file || !fs.existsSync(file)) throw new Error(tr('Файл клипа не найден — экспортируйте его заново'));
   if (platform !== 'tt') throw new Error('unsupported');
+  // Ответ приходит всегда: результат окна, закрытие окна (любым путём), сбой открытия или общий предел
+  // 35 минут (загрузка ≤10 + проверки TikTok ≤15 + нажатие ≤2 + запас). Если «Запланировать» уже нажата —
+  // ответ «проверьте» (unsure), чтобы очередь не повторила клип и ролик не ушёл дважды.
   return new Promise((resolve) => {
     let settled = false;
+    let sess = null;
+    let timer = null;
     const fin = (r) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       resolve(r);
     };
-    publish.open(platform, file, { ...opts, auto: true }, (type, data) => {
-      // что сейчас делает окно — в программу (строка очереди, центр задач)
-      if (type === 'state') send('publish-event', { platform, type, clipId: opts && opts.clipId, text: data && data.text, auto: true });
-      if (type === 'auto-done' || type === 'auto-failed') fin(data);
-      else if (type === 'closed') fin(data || { ok: false, note: tr('окно загрузки закрыли раньше, чем всё закончилось') });
-    });
+    try {
+      sess = publish.open(platform, file, { ...opts, auto: true }, (type, data) => {
+        // что сейчас делает окно — в программу (строка очереди, центр задач)
+        if (type === 'state') send('publish-event', { platform, type, clipId: opts && opts.clipId, text: data && data.text, auto: true });
+        if (type === 'auto-done' || type === 'auto-failed') fin(data);
+        else if (type === 'closed') fin(data || { ok: false, unsure: Boolean(sess && sess.ctx && sess.ctx.clicked), note: tr('окно загрузки закрыли раньше, чем всё закончилось') });
+      });
+    } catch (e) {
+      return fin({ ok: false, note: e.message });
+    }
+    if (sess && sess.win) sess.win.once('closed', () => setTimeout(() => fin({ ok: false, unsure: Boolean(sess.ctx && sess.ctx.clicked), note: tr('окно загрузки закрылось') }), 0));
+    timer = setTimeout(() => {
+      const clicked = Boolean(sess && sess.ctx && sess.ctx.clicked);
+      if (!clicked && sess && sess.win && !sess.win.isDestroyed()) sess.win.close();
+      fin({ ok: false, unsure: clicked, note: clicked ? tr('TikTok не ответил за 35 минут после нажатия — проверьте в TikTok Studio') : tr('за 35 минут не получилось — окно закрыто, клип не опубликован') });
+    }, 35 * 60000);
   });
 });
 // Профили: свои проекты и свой вход в площадки

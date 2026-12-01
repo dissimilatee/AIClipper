@@ -90,6 +90,86 @@ const readText = (wc, sel) => wc.executeJavaScript(`(() => { const e = document.
 
 // Вписывает подпись и перечитывает её со страницы: на площадку должно уйти ровно то, что в программе.
 // Не совпало — стираем и вписываем ещё раз. Возвращает { ok, note }.
+// TikTok: хэштег активен (синий, кликабельный), только если выбран из подсказок. Поэтому каждый #тег
+// вставляется так: кнопка «Хештег» над полем (ставит # и открывает подсказки) → тег по буквам →
+// клик по пункту подсказки, совпадающему с тегом точно (он первый, даже если тега ещё нет в TikTok).
+// Если подсказки не появились — тег остаётся простым текстом (как раньше). Обычный текст печатается как раньше.
+const HASHTAG_BTN = `document.querySelector('#web-creation-caption-hashtag-button') || [...document.querySelectorAll('[data-e2e=caption_container] button')].find((b) => /хештег|хэштег|hashtag/i.test((b.getAttribute('aria-label') || '') + ' ' + b.textContent))`;
+async function typeTikTokCaption(wc, lines) {
+  const ed = `document.querySelector(${JSON.stringify(SEL.tt)})`;
+  const found = await wc.executeJavaScript(`(() => { const el = ${ed}; if (!el) return false; el.scrollIntoView({ block: 'center' }); el.focus(); return true; })()`);
+  if (!found) return { typed: false, tags: 0, active: 0 };
+  const dbg = wc.debugger;
+  if (!dbg.isAttached()) dbg.attach('1.3');
+  await dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+  await sleep(150);
+  await press(dbg, 'a', 'KeyA', 65, { modifiers: 4, commands: ['selectAll'] });
+  await sleep(120);
+  await press(dbg, 'Backspace', 'Backspace', 8);
+  await sleep(150);
+  const ins = (text) => dbg.sendCommand('Input.insertText', { text });
+  let tags = 0;
+  let active = 0;
+  for (let li = 0; li < lines.length; li++) {
+    const tokens = String(lines[li]).split(/\s+/).filter(Boolean);
+    let pending = ''; // обычный текст копим и печатаем одним куском
+    const flush = async () => {
+      if (!pending) return;
+      await ins(pending);
+      pending = '';
+      await sleep(250);
+      await press(dbg, 'Escape', 'Escape', 27); // закрыть подсказки упоминаний/хэштегов от обычного текста
+    };
+    for (let k = 0; k < tokens.length; k++) {
+      const tok = tokens[k];
+      const m = tok.match(/^#([\p{L}\p{N}_]+)$/u);
+      if (!m) {
+        pending += tok + (k < tokens.length - 1 ? ' ' : '');
+        continue;
+      }
+      await flush();
+      tags++;
+      const tag = m[1];
+      let ok = false;
+      if (await realClick(wc, HASHTAG_BTN)) {
+        await sleep(350);
+        // кнопка ставит «#»; если по какой-то причине не поставила — допечатаем
+        const hasHash = await wc.executeJavaScript(`/#$/.test((${ed} || {}).innerText.replace(/\\s+$/, ''))`);
+        if (!hasHash) await ins('#');
+        for (const ch of tag) {
+          await ins(ch);
+          await sleep(90);
+        }
+        const exact = `[...document.querySelectorAll('.hashtag-suggestion-item')].find((e) => e.offsetParent !== null && (e.querySelector('.hash-tag-topic') || e).textContent.trim().toLowerCase() === ${JSON.stringify('#' + tag.toLowerCase())})`;
+        for (let w = 0; w < 40 && !ok; w++) {
+          if (await wc.executeJavaScript(`Boolean(${exact})`)) ok = await realClick(wc, exact);
+          else await sleep(100);
+        }
+        if (ok) {
+          active++;
+          await sleep(300); // TikTok сам ставит пробел после тега
+        }
+      }
+      if (!ok) {
+        // подсказки не пришли — оставляем тег текстом
+        const typedAlready = await wc.executeJavaScript(`(${ed} || {}).innerText.replace(/\\s+$/, '').endsWith(${JSON.stringify('#' + tag)})`);
+        if (!typedAlready) await ins('#' + tag);
+        await press(dbg, 'Escape', 'Escape', 27);
+        await ins(' ');
+      }
+    }
+    await flush();
+    if (li < lines.length - 1) {
+      await sleep(120);
+      await press(dbg, 'Escape', 'Escape', 27);
+      await press(dbg, 'Enter', 'Enter', 13, { text: '\r' });
+      await sleep(200);
+    }
+  }
+  return { typed: true, tags, active };
+}
+const activeTags = (wc) => wc.executeJavaScript(`[...document.querySelectorAll(${JSON.stringify(SEL.tt + ' .mention')})].map((e) => e.textContent.trim().toLowerCase())`).catch(() => []);
+
 async function fillCaption(platform, wc, fill) {
   if (!fill) return { ok: false, note: '' };
   const tries = async (sel, lines, opts) => {
@@ -102,8 +182,22 @@ async function fillCaption(platform, wc, fill) {
     return false;
   };
   if (platform === 'tt') {
-    const ok = fill.lines && fill.lines.length ? await tries(SEL.tt, fill.lines, { escape: true }) : false;
-    return { ok, note: ok ? tr('подпись вставлена и проверена ✓') : tr('⚠ подпись на странице не совпала с программой — поправьте её в поле или нажмите «Вписать подпись ещё раз»') };
+    if (!fill.lines || !fill.lines.length) return { ok: false, note: '' };
+    const want = fill.lines.join('\n');
+    const wantTags = (want.match(/#[\p{L}\p{N}_]+/gu) || []).map((t) => t.toLowerCase());
+    let textOk = false;
+    let tagsOk = false;
+    for (let i = 0; i < 2 && !(textOk && tagsOk); i++) {
+      const r = await typeTikTokCaption(wc, fill.lines);
+      if (!r.typed) break;
+      await sleep(400);
+      textOk = ClipCaption.same(await readText(wc, SEL.tt), want);
+      const act = await activeTags(wc);
+      tagsOk = wantTags.every((t) => act.includes(t));
+    }
+    if (!textOk) return { ok: false, note: tr('⚠ подпись на странице не совпала с программой — поправьте её в поле или нажмите «Вписать подпись ещё раз»') };
+    // текст верный, но TikTok не дал подсказки для части тегов — публиковать можно, теги просто не синие
+    return { ok: true, note: tagsOk ? tr('подпись вставлена и проверена ✓, хэштеги активны') : tr('подпись вставлена ✓ (часть хэштегов TikTok не подсветил)') };
   }
   if (platform === 'yt') {
     const t1 = fill.title ? await tries(SEL.ytTitle, [fill.title]) : false;
@@ -528,6 +622,17 @@ function open(platform, file, opts = {}, onEvent = () => {}) {
   const wc = site.webContents;
   // окна входа (Google, Apple, Facebook…) открываем рядом в той же сессии
   wc.setWindowOpenHandler(profiles.popupHandler(prof.id));
+  // страница TikTok упала или не загрузилась — в очереди сразу ответ (окно остаётся открытым: видно, что случилось)
+  const pageBroken = (why) => {
+    if (!opts.auto || autoResult) return;
+    autoResult = { ok: false, unsure: Boolean(sess && sess.ctx && sess.ctx.clicked), note: why };
+    setState(why);
+    onEvent('auto-failed', autoResult);
+  };
+  wc.on('render-process-gone', (_e, d) => pageBroken(tr('страница TikTok упала ({r}) — откройте её заново', { r: (d && d.reason) || '?' })));
+  wc.on('did-fail-load', (_e, code, desc, _url, isMain) => {
+    if (isMain && code !== -3) pageBroken(tr('страница TikTok не загрузилась: {d}', { d: desc || code }));
+  });
 
   const setState = (text, ok = false) => {
     if (!bar.webContents.isDestroyed()) bar.webContents.send('pubbar-state', { text, ok });
@@ -694,8 +799,8 @@ function open(platform, file, opts = {}, onEvent = () => {}) {
     for (const v of [bar, site]) if (!v.webContents.isDestroyed()) v.webContents.close();
     onEvent('closed', autoResult);
   });
-  wc.loadURL(page.url);
-  return true;
+  wc.loadURL(page.url).catch(() => {}); // ошибку загрузки ловит did-fail-load
+  return sess;
 }
 
 function openInBrowser(platform) {

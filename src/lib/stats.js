@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { app, BrowserWindow } = require('electron');
 const profiles = require('./profiles');
+const { t: tr } = require('../shared/i18n');
 
 const dir = () => path.join(app.getPath('userData'), 'stats');
 const file = (id) => path.join(dir(), profiles.valid(id) + '.json');
@@ -246,7 +247,9 @@ async function refresh(id, pf) {
   if (!FETCH[pf]) throw new Error('unknown platform');
   const key = id + ':' + pf;
   if (!running[key]) {
-    running[key] = (async () => {
+    let to = null;
+    const limit = new Promise((_, rej) => (to = setTimeout(() => rej(new Error(tr('TikTok/YouTube не ответили за 2 минуты'))), 120000)));
+    running[key] = Promise.race([limit, (async () => {
       const { account, items } = await FETCH[pf](id);
       const all = load(id);
       const old = all[pf] || {};
@@ -270,7 +273,10 @@ async function refresh(id, pf) {
       all[pf] = { account, fetchedAt: now, items, history, prevFetchedAt: fresh ? old.fetchedAt || null : old.prevFetchedAt || null };
       saveAll(id, all);
       return all;
-    })().finally(() => delete running[key]);
+    })()]).finally(() => {
+      clearTimeout(to);
+      delete running[key];
+    });
   }
   return running[key];
 }

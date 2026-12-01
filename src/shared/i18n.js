@@ -861,6 +861,17 @@
     "Процесс завис — программа перезапускала его.": ["Процес завис — програма перезапускала його.", "The process hung — the app restarted it."],
     "Сбой внешней утилиты. Если повторится — перезапустите программу.": ["Збій зовнішньої утиліти. Якщо повториться — перезапустіть програму.", "An external tool failed. If it happens again, restart the app."],
     "Сбой на стороне ИИ — обычно помогает повтор чуть позже.": ["Збій на боці ШІ — зазвичай допомагає повтор трохи пізніше.", "AI-side failure — retrying a bit later usually helps."],
+    // 1.9.1: очередь не зависает, активные хэштеги
+    "страница TikTok упала ({r}) — откройте её заново": ["сторінка TikTok впала ({r}) — відкрийте її знову", "the TikTok page crashed ({r}) — open it again"],
+    "страница TikTok не загрузилась: {d}": ["сторінка TikTok не завантажилася: {d}", "the TikTok page didn’t load: {d}"],
+    "окно загрузки закрылось": ["вікно завантаження закрилося", "the upload window closed"],
+    "TikTok не ответил за 35 минут после нажатия — проверьте в TikTok Studio": ["TikTok не відповів за 35 хвилин після натискання — перевірте в TikTok Studio", "TikTok didn’t respond within 35 minutes after the click — check TikTok Studio"],
+    "за 35 минут не получилось — окно закрыто, клип не опубликован": ["за 35 хвилин не вийшло — вікно закрито, кліп не опубліковано", "didn’t work within 35 minutes — the window was closed, the clip wasn’t posted"],
+    "TikTok/YouTube не ответили за 2 минуты": ["TikTok/YouTube не відповіли за 2 хвилини", "TikTok/YouTube didn’t respond within 2 minutes"],
+    "нет ответа 40 минут — проверьте в TikTok Studio": ["немає відповіді 40 хвилин — перевірте в TikTok Studio", "no response for 40 minutes — check TikTok Studio"],
+    "остановлено — если «Запланировать» успела сработать, ролик есть в TikTok Studio": ["зупинено — якщо «Запланувати» встигла спрацювати, ролик є в TikTok Studio", "stopped — if “Schedule” had already worked, the video is in TikTok Studio"],
+    "подпись вставлена и проверена ✓, хэштеги активны": ["підпис вставлено й перевірено ✓, хештеги активні", "caption inserted and verified ✓, hashtags active"],
+    "подпись вставлена ✓ (часть хэштегов TikTok не подсветил)": ["підпис вставлено ✓ (частину хештегів TikTok не підсвітив)", "caption inserted ✓ (TikTok didn’t highlight some hashtags)"],
   };
 
   let lang = 'ru';

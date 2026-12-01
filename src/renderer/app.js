@@ -2804,6 +2804,10 @@ async function stopAutoNow() {
   autoRun.stop = true;
   $('#plan-run-stop').disabled = true;
   const n = await api.stopAutoPublish().catch(() => 0);
+  // клипы, от которых так и не пришёл ответ (окно уже закрыто или зависло), отпускаем через пару секунд
+  setTimeout(() => {
+    for (const r of autoRun.rows) if (r.state === 'run' && r.abort) r.abort();
+  }, 2500);
   toast(tr('Публикация остановлена. Закрыто окон загрузки: {n}. Уже запланированное в TikTok остаётся.', { n }), 'ok');
 }
 $('#plan-run-stopnow').onclick = stopAutoNow;
@@ -2902,11 +2906,26 @@ async function startAutoPlan() {
     let res;
     const ck = Tasks.start(tr('TikTok: «{t}»', { t: c.title || '' }), { key: 'auto:tt:' + c.id, msg: tr('загружаю…') });
     for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        res = await api.publishAuto('tt', c.exportedPath, { texts: publishTexts(c, 'tt'), fill: publishFill(c, 'tt'), plan: c.plan, clipId: c.id, profile: prof });
-      } catch (e) {
-        res = { ok: false, note: e.message };
-      }
+      // ответ ждём не дольше 40 минут; «Остановить сейчас» отпускает клип сразу (row.abort).
+      // Без ответа — «проверьте» (unsure): «Запланировать» могла успеть сработать, повторять нельзя.
+      res = await new Promise((resolve) => {
+        const to = setTimeout(() => resolve({ ok: false, unsure: true, aborted: true, note: tr('нет ответа 40 минут — проверьте в TikTok Studio') }), 40 * 60000);
+        row.abort = () => {
+          clearTimeout(to);
+          resolve({ ok: false, unsure: true, aborted: true, note: tr('остановлено — если «Запланировать» успела сработать, ролик есть в TikTok Studio') });
+        };
+        api.publishAuto('tt', c.exportedPath, { texts: publishTexts(c, 'tt'), fill: publishFill(c, 'tt'), plan: c.plan, clipId: c.id, profile: prof }).then(
+          (r) => {
+            clearTimeout(to);
+            resolve(r);
+          },
+          (e) => {
+            clearTimeout(to);
+            resolve({ ok: false, note: e.message });
+          }
+        );
+      });
+      row.abort = null;
       if (res.ok || res.unsure || autoRun.stop) break;
       // предупреждение TikTok, прошедшее время, несовпадение подписи — повтор не поможет
       if (/предупредил|попередив|прошло|минул|меньше 20|менше 20|не совпала|не збігся|закрыли|закрили|warned/i.test(res.note || '')) break;
@@ -2920,6 +2939,13 @@ async function startAutoPlan() {
     if (res.ok) ck.done(res.dry ? res.note : tr('TikTok принял — проверяю'));
     else if (res.unsure) ck.update(null, res.note);
     else ck.fail(new Error(res.note || tr('не получилось')), { silent: true });
+    if (res.aborted) {
+      row.state = 'unsure';
+      row.note = res.note;
+      ck.fail(new Error(res.note), { silent: true });
+      renderAutoRun();
+      continue;
+    }
     if (!res.ok && !res.unsure) {
       row.state = 'fail';
       row.note = res.note || tr('не получилось');
