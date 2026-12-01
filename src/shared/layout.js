@@ -156,6 +156,7 @@
   // ---- Баннер кампании ----
   // Центр баннера по позиции из правил (доли кадра). Верх и низ — вне зон, где TikTok и Shorts рисуют
   // свои кнопки и описание; края — с отступом.
+  const MAX_BANNER_PCT = 300;
   const BANNER_AT = {
     top: [0.5, 0.14],
     center: [0.5, 0.5],
@@ -168,16 +169,19 @@
   // cfg — banner из чек-листа кампании; natW×natH — размер файла баннера. Возвращает рамку в пикселях кадра 1080×1920.
   function bannerBox(cfg, natW, natH) {
     if (!cfg || !natW || !natH) return null;
-    const pct = Number(cfg.widthPct) > 0 ? Math.min(100, Math.max(10, Number(cfg.widthPct))) : 60;
+    // Ширина больше 100% — для баннеров с зелёным фоном/прозрачностью: пустые поля файла уходят за край
+    // кадра, а сам баннер становится крупнее. Выше кадра баннер не бывает.
+    const pct = Number(cfg.widthPct) > 0 ? Math.min(MAX_BANNER_PCT, Math.max(10, Number(cfg.widthPct))) : 60;
     let w = Math.round((OUT_W * pct) / 100 / 2) * 2;
     let h = Math.round((w * natH) / natW / 2) * 2;
-    if (h > OUT_H * 0.4) {
-      h = Math.round((OUT_H * 0.4) / 2) * 2;
+    if (h > OUT_H) {
+      h = OUT_H;
       w = Math.round((h * natW) / natH / 2) * 2;
     }
     const [cx, cy0] = BANNER_AT[cfg.position] || BANNER_AT.top;
     const cy = Number(cfg.yPct) > 0 ? Math.min(100, Number(cfg.yPct)) / 100 : cy0;
-    const x = Math.round(Math.min(OUT_W - w, Math.max(0, cx * OUT_W - w / 2)));
+    // шире кадра — по центру (края уходят за кадр поровну), иначе — внутри кадра
+    const x = w > OUT_W ? Math.round((OUT_W - w) / 2) : Math.round(Math.min(OUT_W - w, Math.max(0, cx * OUT_W - w / 2)));
     const y = Math.round(Math.min(OUT_H - h, Math.max(0, cy * OUT_H - h / 2)));
     return { x, y, w, h };
   }

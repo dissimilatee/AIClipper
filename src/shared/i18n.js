@@ -970,6 +970,10 @@
     "Google-аккаунт": ["Google-акаунт", "Google account"],
     "Claude — API-ключ (платно)": ["Claude — API-ключ (платно)", "Claude — API key (paid)"],
     "Gemini не подключён — откройте Настройки → «Подключить Gemini».": ["Gemini не підключено — відкрийте Налаштування → «Підключити Gemini».", "Gemini is not connected — open Settings → “Connect Gemini”."],
+    // 1.9.10: размер баннера
+    "Сейчас реклама занимает: {w}% ширины экрана, {a}% площади экрана.": ["Зараз реклама займає: {w}% ширини екрана, {a}% площі екрана.", "The ad now covers {w}% of the screen width and {a}% of the screen area."],
+    "Края рекламы обрезаны краем кадра — уменьшите ширину.": ["Краї реклами обрізані краєм кадру — зменште ширину.", "The ad's edges are cut off by the frame — reduce the width."],
+    "(по размеру файла)": ["(за розміром файлу)", "(by file size)"],
   };
 
   let lang = 'ru';

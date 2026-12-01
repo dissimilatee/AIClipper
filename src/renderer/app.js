@@ -3507,7 +3507,82 @@ async function loadCampaigns() {
   sel.value = campList.list.some((c) => c.id === campList.active) ? campList.active : '';
   sel.onchange = () => api.setActiveCampaign(sel.value || null).then(() => (campList.active = sel.value || null));
 }
-const bannerMedia = { key: '', el: null, ready: false };
+const bannerMedia = { key: '', el: null, ready: false, bbox: null };
+// Где в файле баннера сама реклама (без прозрачных/зелёных полей) — доли кадра файла. Смотрим кадр из
+// середины ролика: в начале бывает пустое появление. Нужен, чтобы показать, сколько экрана реально занято.
+function measureBanner(el, key) {
+  const scan = () => {
+    if (bannerMedia.key !== key) return;
+    try {
+      const w = 192;
+      const h = Math.max(1, Math.round((w * (el.videoHeight || el.naturalHeight)) / (el.videoWidth || el.naturalWidth)));
+      const cv = new OffscreenCanvas(w, h);
+      const g = cv.getContext('2d', { willReadFrequently: true });
+      g.drawImage(el, 0, 0, w, h);
+      const d = g.getImageData(0, 0, w, h).data;
+      let x0 = w, y0 = h, x1 = -1, y1 = -1;
+      for (let y = 0; y < h; y++)
+        for (let x = 0; x < w; x++)
+          if (d[(y * w + x) * 4 + 3] > 40) {
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+          }
+      bannerMedia.bbox = x1 < 0 ? null : { x0: x0 / w, y0: y0 / h, x1: (x1 + 1) / w, y1: (y1 + 1) / h };
+    } catch {
+      bannerMedia.bbox = null;
+    }
+    updateBannerVis();
+    applyBannerZone();
+  };
+  if (el.tagName !== 'VIDEO') return scan();
+  const back = () => {
+    el.removeEventListener('seeked', onSeek);
+    el.currentTime = 0;
+  };
+  const onSeek = () => {
+    scan();
+    back();
+  };
+  el.addEventListener('seeked', onSeek);
+  el.currentTime = Math.min(2, (el.duration || 4) / 2);
+}
+// Видимая часть баннера в кадре 1080×1920 (поля файла и то, что ушло за край, не считаются)
+function bannerVisible(box) {
+  const bb = bannerMedia.bbox || { x0: 0, y0: 0, x1: 1, y1: 1 };
+  const x0 = Math.max(0, box.x + bb.x0 * box.w);
+  const x1 = Math.min(ClipLayout.OUT_W, box.x + bb.x1 * box.w);
+  const y0 = Math.max(0, box.y + bb.y0 * box.h);
+  const y1 = Math.min(ClipLayout.OUT_H, box.y + bb.y1 * box.h);
+  return x1 > x0 && y1 > y0 ? { x0, x1, y0, y1, cut: x0 > box.x + bb.x0 * box.w + 1 || x1 < box.x + bb.x1 * box.w - 1 } : null;
+}
+function applyBannerZone() {
+  const p = state.project;
+  const b = state.campaign && state.campaign.banner;
+  if (!p || !b) return;
+  const vb = bannerVisible(ClipLayout.bannerBox(bannerCfg(), b.w, b.h));
+  p.bannerZone = vb ? { y0: vb.y0 / ClipLayout.OUT_H, y1: vb.y1 / ClipLayout.OUT_H } : null;
+  groupsCache.key = '';
+  changeVersion++;
+  kickFrame();
+}
+// «Сколько экрана занимает баннер» — под полем ширины: правила часто требуют «не меньше N% экрана/ширины»
+function updateBannerVis() {
+  const el = $('#cp-banner-vis');
+  const b = state.campaign && state.campaign.banner;
+  if (!el) return;
+  if (!b) return (el.textContent = '');
+  const vb = bannerVisible(ClipLayout.bannerBox(bannerCfg(), b.w, b.h));
+  if (!vb) return (el.textContent = '');
+  const W = ClipLayout.OUT_W;
+  const H = ClipLayout.OUT_H;
+  const wp = Math.round(((vb.x1 - vb.x0) / W) * 100);
+  const ap = Math.round((((vb.x1 - vb.x0) * (vb.y1 - vb.y0)) / (W * H)) * 100);
+  el.innerHTML = esc(tr('Сейчас реклама занимает: {w}% ширины экрана, {a}% площади экрана.', { w: wp, a: ap })) +
+    (vb.cut ? ` <span class="err-text">${esc(tr('Края рекламы обрезаны краем кадра — уменьшите ширину.'))}</span>` : '') +
+    (bannerMedia.bbox ? '' : ' ' + esc(tr('(по размеру файла)')));
+}
 async function loadProjectCampaign() {
   const p = state.project;
   if (!campList.list.length) campList = await api.listCampaigns().catch(() => campList);
@@ -3522,17 +3597,20 @@ function applyCampaign() {
   const c = state.campaign;
   const b = c && c.banner;
   const box = b && ClipLayout.bannerBox(bannerCfg(), b.w, b.h);
-  p.bannerZone = box ? { y0: box.y / ClipLayout.OUT_H, y1: (box.y + box.h) / ClipLayout.OUT_H } : null;
+  const vb = box && bannerVisible(box);
+  p.bannerZone = vb ? { y0: vb.y0 / ClipLayout.OUT_H, y1: vb.y1 / ClipLayout.OUT_H } : null;
   const key = b ? b.path + '|' + (c.updated || '') : '';
   if (bannerMedia.key !== key) {
     if (bannerMedia.el && bannerMedia.el.tagName === 'VIDEO') bannerMedia.el.pause();
     bannerMedia.key = key;
     bannerMedia.ready = false;
     bannerMedia.el = null;
+    bannerMedia.bbox = null;
     if (b) {
       const el = b.kind === 'video' ? Object.assign(document.createElement('video'), { muted: true, loop: true, playsInline: true }) : new Image();
       el.addEventListener(b.kind === 'video' ? 'loadeddata' : 'load', () => {
         bannerMedia.ready = true;
+        measureBanner(el, key);
         kickFrame();
       });
       el.src = api.fileUrl(b.previewPath || b.path) + '?v=' + encodeURIComponent(c.updated || '');
@@ -3773,10 +3851,11 @@ function renderChecklist() {
       ${lines('clip.look', 'Что нарезать (по строке)')}${lines('clip.forbidden', 'Что запрещено (по строке)')}</div>
     <div class="cp-sec"><b>${esc(tr('Баннер'))}</b>
       <div class="row gap"><label class="field small">${esc(tr('Где'))} <select data-k="banner.position" data-t="str">${opts(CP_POS, bn.position || 'top')}</select></label>
-      ${num('banner.widthPct', 'Ширина, % кадра', 'min="10" max="100"')}${num('banner.yPct', 'Высота центра, % (необяз.)', 'min="0" max="100"')}</div>
+      ${num('banner.widthPct', 'Ширина, % кадра', 'min="10" max="300" step="5" placeholder="60"')}${num('banner.yPct', 'Высота центра, % (необяз.)', 'min="0" max="100"')}</div>
       <div class="row gap"><label class="field small">${esc(tr('Когда'))} <select data-k="banner.timing" data-t="str">${opts(CP_TIMING, bn.timing || 'whole')}</select></label>
       ${bn.timing === 'range' ? num('banner.from', 'с, с', 'min="0"') + num('banner.to', 'по, с', 'min="0"') : ''}${bn.timing === 'last' ? num('banner.lastSec', 'последние, с', 'min="1"') : ''}${bn.timing === 'byLength' ? num('banner.shortUnder', 'В конце, если ролик короче, с', 'min="1" placeholder="30"') + num('banner.midUnder', 'Посередине, если не длиннее, с', 'min="1" placeholder="60"') + num('banner.firstAt', 'Иначе первый на, с', 'min="0" placeholder="30"') + num('banner.every', 'и дальше каждые, с', 'min="10" placeholder="60"') : ''}
       ${num('banner.minSeconds', 'Минимум на экране, с', 'min="0"')}</div>
+      <p id="cp-banner-vis" class="small muted"></p>
       ${lines('banner.notes', 'Другие требования к баннеру')}</div>
     <div class="cp-sec"><b>${esc(tr('Описание поста'))}</b>
       ${lines('caption.mustInclude', 'Обязательно в описании (текст, ссылки, промокоды — по строке)')}
@@ -3803,6 +3882,7 @@ function renderChecklist() {
       saveChecklist(next, el.dataset.k === 'banner.timing');
     };
   }
+  updateBannerVis();
   $('#cp-approved').innerHTML = c.approved
     ? `<span class="ok-text">${esc(tr('✓ Правила утверждены — по ним режутся и проверяются клипы'))}</span>`
     : `<span class="warn">${esc(tr('Не утверждены: проверьте пункты выше и нажмите «Утвердить»'))}</span>`;
