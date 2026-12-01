@@ -43,8 +43,12 @@ window.__aiclipperSchedule = async (Y, M, D, h, mi) => {
     el.dispatchEvent(new MouseEvent('mouseup', o));
     el.dispatchEvent(new MouseEvent('click', o));
   };
+  // недоступный день/час TikTok помечает по-разному: disabled, aria-disabled, data-disabled или класс
   const isDisabled = (el) =>
-    el.disabled || el.getAttribute('aria-disabled') === 'true' || /disabled/i.test(el.className && el.className.baseVal !== undefined ? el.className.baseVal : el.className || '');
+    el.disabled ||
+    el.getAttribute('aria-disabled') === 'true' ||
+    el.getAttribute('data-disabled') === 'true' ||
+    /disabled/i.test(el.className && el.className.baseVal !== undefined ? el.className.baseVal : el.className || '');
   const closePopups = async () => {
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
@@ -58,11 +62,75 @@ window.__aiclipperSchedule = async (Y, M, D, h, mi) => {
   const timeText = () => (($('[aria-label="Select time"] .Picker__value') || {}).textContent || '').trim();
   const wantTime = `${pad(h)}:${pad(mi)}`;
   const timeOk = () => timeText() === wantTime;
+  // Месяц из текста даты: «1 груд. 2026», «1 дек. 2026 г.», «Dec 1, 2026», «1 грудня 2026».
+  // Названия берём из Intl для языка страницы и ru/uk/en (полные, короткие, в родительном падеже)
+  // и сравниваем по началу слова. Нашлось 0 или 2+ месяцев — считаем, что месяц не распознан.
+  const normW = (s) => String(s || '').toLowerCase().replace(/[.\s\u00a0’'ʼ]/g, '');
+  const monthVariants = (() => {
+    const langs = [...new Set([document.documentElement.lang, navigator.language, 'uk', 'ru', 'en'].filter(Boolean))];
+    const out = Array.from({ length: 12 }, () => new Set());
+    for (const lang of langs) {
+      for (let i = 0; i < 12; i++) {
+        const d = new Date(2021, i, 15);
+        try {
+          for (const opt of [{ month: 'long' }, { month: 'short' }]) {
+            out[i].add(normW(new Intl.DateTimeFormat(lang, opt).format(d)));
+            // в дате с числом — родительный падеж («грудня», «декабря»)
+            const parts = new Intl.DateTimeFormat(lang, { day: 'numeric', ...opt }).formatToParts(d);
+            const m = parts.find((p) => p.type === 'month');
+            if (m) out[i].add(normW(m.value));
+          }
+        } catch {}
+      }
+    }
+    return out.map((s) => [...s].filter((x) => x && !/^\d+$/.test(x)));
+  })();
+  const monthOf = (text) => {
+    const words = String(text || '').toLowerCase().match(/[\p{L}’'ʼ]+\.?/gu) || [];
+    for (const w0 of words) {
+      const w = normW(w0);
+      if (w.length < 3) continue;
+      const hits = monthVariants.map((vs, i) => (vs.some((v) => v.startsWith(w) || w.startsWith(v)) ? i : -1)).filter((i) => i >= 0);
+      if (hits.length === 1) return hits[0] + 1;
+    }
+    return null;
+  };
+  // дата в поле = нужной: число, месяц и год — все три (не распознали месяц — не «ок»)
+  const parseDate = (t) => {
+    const iso = String(t || '').match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (iso) return { y: Number(iso[1]), m: Number(iso[2]), d: Number(iso[3]) };
+    const nums = (String(t || '').match(/\d+/g) || []).map(Number);
+    const y = nums.find((n) => n > 1900);
+    const d = nums.find((n) => n >= 1 && n <= 31);
+    let m = monthOf(t);
+    if (!m && nums.length >= 3) m = nums.find((n, i) => n >= 1 && n <= 12 && i !== nums.indexOf(d));
+    return { y, m, d };
+  };
+  window.__aiclipperParseDate = parseDate; // для проверки
   const dateOk = () => {
-    const t = dateText();
-    const nums = (t.match(/\d+/g) || []).map(Number);
-    // «1 грудня 2026», «Dec 1, 2026» или «2026-12-01»: если в дате три числа, месяц тоже сверяем
-    return nums.includes(D) && nums.includes(Y) && (nums.length < 3 || nums.includes(M));
+    const p = parseDate(dateText());
+    return p.y === Y && p.m === M && p.d === D;
+  };
+
+  // ---- часовой пояс: время программы — по часам этого Mac, значит в форме должен стоять «Местное время».
+  // TikTok запоминает выбранный пояс; если там другой — переключаем на местный (иначе ролик выйдет со сдвигом).
+  const tzBox = () => $('[data-e2e=schedule_container] .timezone-select');
+  const tzText = () => ((tzBox() && $('input', tzBox())) || {}).value || ((tzBox() || {}).textContent || '').trim();
+  const LOCAL_RE = /(Місцев|Местн|Local|Локал)/i;
+  const ensureLocalTz = async () => {
+    if (!tzBox()) return '';
+    if (LOCAL_RE.test(tzText())) return '';
+    const trig = $('.Select__trigger', tzBox()) || tzBox();
+    await tap(trig);
+    const opt = await waitFor(() => $$('[role=option]').find((o) => LOCAL_RE.test(o.textContent)), 2500);
+    if (!opt) {
+      await closePopups();
+      return 'tz';
+    }
+    await tap(opt);
+    await sleep(300);
+    await closePopups();
+    return LOCAL_RE.test(tzText()) ? '' : 'tz';
   };
 
   const radio = $('input[name="postSchedule"][value="schedule"]');
@@ -83,9 +151,10 @@ window.__aiclipperSchedule = async (Y, M, D, h, mi) => {
       const m = monthNames.findIndex((n) => n === title);
       return m >= 0 && year ? year * 12 + m : null;
     };
-    // дни показанного месяца: от первой «1» до следующей «1»
+    // дни показанного месяца: без «чужих» (data-outside), иначе — от первой «1» до следующей «1»
     const monthDays = () => {
       const days = $$('.DatePicker__day');
+      if (days.some((b) => b.hasAttribute('data-outside'))) return days.filter((b) => b.getAttribute('data-outside') !== 'true');
       const a = days.findIndex((b) => b.textContent.trim() === '1');
       let b = days.findIndex((x, i) => i > a && x.textContent.trim() === '1');
       if (b < 0) b = days.length;
@@ -138,7 +207,8 @@ window.__aiclipperSchedule = async (Y, M, D, h, mi) => {
     return '';
   };
 
-  let err = '';
+  let err = await ensureLocalTz();
+  if (err) return { ok: false, date: dateText(), time: timeText(), tz: tzText(), want: wantTime, error: 'tz' };
   for (let attempt = 0; attempt < 3; attempt++) {
     if (!dateOk()) {
       err = await pickDate();
@@ -158,6 +228,7 @@ window.__aiclipperSchedule = async (Y, M, D, h, mi) => {
     if (!err) err = 'verify';
     await sleep(400);
   }
-  const ok = !err && dateOk() && timeOk();
-  return { ok, date: dateText(), time: timeText(), want: wantTime, error: ok ? '' : err || 'verify' };
+  // итоговая сверка — всё сразу: дата, время и местный пояс
+  const ok = !err && dateOk() && timeOk() && (!tzBox() || LOCAL_RE.test(tzText()));
+  return { ok, date: dateText(), time: timeText(), tz: tzText(), want: wantTime, error: ok ? '' : err || 'verify' };
 };

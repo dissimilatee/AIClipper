@@ -1032,8 +1032,9 @@ $('#f-show-title').onchange = (e) => updateClip({ showTitle: e.target.checked })
 function renderTitleOptions(c) {
   const el = $('#f-title-opts');
   const opts = (c.titleOptions || []).filter(Boolean);
-  el.innerHTML = opts.length > 1
-    ? opts.map((t, i) => `<button class="${t === c.title ? 'on' : ''}" data-i="${i}">${esc(t)}</button>`).join('')
+  // варианты ИИ — только подсказки: заголовок ставится, лишь когда человек нажмёт на вариант или впишет свой
+  el.innerHTML = opts.length
+    ? `<span class="small muted">${esc(tr('Варианты ИИ — нажмите, чтобы взять:'))}</span>` + opts.map((t, i) => `<button class="${t === c.title ? 'on' : ''}" data-i="${i}">${esc(t)}</button>`).join('')
     : '';
   $$('button', el).forEach((b) => (b.onclick = () => {
     const t = opts[Number(b.dataset.i)];
@@ -1059,8 +1060,8 @@ $$('.ai-row button').forEach((b) => (b.onclick = async () => {
     });
     if (action === 'titles') {
       const opts = r.titleOptions;
-      updateClip({ titleOptions: opts, title: opts[0] || c.title }, { form: true, list: true });
-      toast(tr('Готово: 3 новых варианта заголовка'), 'ok');
+      updateClip({ titleOptions: opts }, { form: true, list: true });
+      toast(tr('Готово: 3 новых варианта заголовка — нажмите на нужный, чтобы взять'), 'ok');
     } else {
       setBounds(r.start, r.end);
       toast(r.note || tr('Границы клипа обновлены'), 'ok');
@@ -1280,7 +1281,7 @@ $('#btn-add-clip').onclick = () => {
     id: Math.random().toString(36).slice(2, 10),
     start: Math.round(t * 100) / 100,
     end: Math.round(Math.min(p.duration, t + 30) * 100) / 100,
-    title: tr('Новый клип'), caption: '', hashtags: [], score: 0, reason: '',
+    title: '', caption: '', hashtags: [], score: 0, reason: '',
     mode: 'auto', cropX: 0.5, cropY: 0.5, zoom: 1, showTitle: true, selected: true,
     cutPauses: true, cutLevel: 'normal',
   };
@@ -3151,7 +3152,7 @@ const TT_MAX_CAPTION = 4000;
 function autoProblem(c) {
   if (!c.exportedPath) return tr('не экспортирован');
   if (c.posted && c.posted.tt) return tr('уже отмечен «выложено» в TikTok');
-  if (!String(c.title || '').trim()) return tr('нет хука — подпись будет пустой');
+  if (!String(c.title || '').trim()) return tr('нет заголовка — впишите его в клипе');
   if (!c.plan) return tr('нет времени публикации');
   const mins = (new Date(c.plan) - Date.now()) / 60000;
   if (!(mins >= 20)) return tr('время уже прошло или до него меньше 20 минут');

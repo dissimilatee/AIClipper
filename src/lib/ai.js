@@ -548,7 +548,7 @@ ${transcriptText(words, 0, Infinity, L)}
       id: Math.random().toString(36).slice(2, 10),
       start: snapped.start,
       end: snapped.end,
-      title: titles[0] || '',
+      title: '', // заголовок вписывает только человек; варианты ИИ — в titleOptions
       titleOptions: titles,
       caption: c.caption.trim(),
       hashtags: c.hashtags.map((h) => h.replace(/^#/, '').trim()).filter(Boolean).slice(0, 5),
@@ -701,7 +701,7 @@ ${transcriptText(words, from, last ? Infinity : to + maxD + 30, L)}
         id: Math.random().toString(36).slice(2, 10),
         start,
         end,
-        title: titles[0] || '',
+        title: '', // заголовок вписывает только человек; варианты ИИ — в titleOptions
         titleOptions: titles,
         caption: c.caption.trim(),
         hashtags: c.hashtags.map((h) => h.replace(/^#/, '').trim()).filter(Boolean).slice(0, 5),

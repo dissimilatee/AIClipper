@@ -391,20 +391,34 @@ async function scheduleTikTok(wc, planIso) {
   }
   if (wc.isDestroyed()) return { ok: false, note: '' };
   let r;
-  // новая форма (поля «HH:MM» и «YYYY-MM-DD») или старая (календарь «Select date»)
-  const isNew = await wc.executeJavaScript(`Boolean(document.querySelector('.scheduled-picker') || !document.querySelector('[aria-label="Select date"]'))`);
-  if (isNew && (await wc.executeJavaScript(`Boolean(document.querySelector('[data-e2e=schedule_container]'))`))) {
-    r = await scheduleTikTokNew(wc, d).catch((e) => ({ ok: false, error: e.message }));
-  }
-  if (!r || (r.error && !(await wc.executeJavaScript(`Boolean(document.querySelector('.scheduled-picker'))`)))) {
+  // У TikTok встречаются два вида формы — определяем по тому, что реально есть на странице:
+  //  • списки «Select date» / «Select time» (календарь DatePicker, колёса часов и минут) — tiktok-fill.js;
+  //  • два поля «HH:MM» и «YYYY-MM-DD» (.scheduled-picker input) — scheduleTikTokNew.
+  // Если «Пізніше» ещё не включено, поля появляются только после него — тогда пробуем оба вида.
+  const kind = await wc.executeJavaScript(`(() => {
+    if (document.querySelector('[aria-label="Select date"]')) return 'picker';
+    if (document.querySelectorAll('.scheduled-picker input.TUXTextInputCore-input').length >= 2) return 'inputs';
+    return document.querySelector('[data-e2e=schedule_container]') ? 'unknown' : 'none';
+  })()`);
+  const viaPicker = async () => {
     await wc.executeJavaScript(TIKTOK_FILL + '; true');
-    r = await wc.executeJavaScript(`window.__aiclipperSchedule(${d.getFullYear()}, ${d.getMonth() + 1}, ${d.getDate()}, ${d.getHours()}, ${d.getMinutes()})`);
+    return wc.executeJavaScript(`window.__aiclipperSchedule(${d.getFullYear()}, ${d.getMonth() + 1}, ${d.getDate()}, ${d.getHours()}, ${d.getMinutes()})`);
+  };
+  const viaInputs = () => scheduleTikTokNew(wc, d).catch((e) => ({ ok: false, error: e.message }));
+  if (kind === 'inputs') r = await viaInputs();
+  else r = await viaPicker().catch((e) => ({ ok: false, error: e.message }));
+  // «Пізніше» включили только сейчас — мог появиться другой вид формы
+  if (!r.ok && r.error !== 'tz' && !/disabled/.test(r.error || '')) {
+    const k2 = await wc.executeJavaScript(`document.querySelector('[aria-label="Select date"]') ? 'picker' : document.querySelectorAll('.scheduled-picker input.TUXTextInputCore-input').length >= 2 ? 'inputs' : ''`);
+    if (k2 === 'inputs' && kind !== 'inputs') r = await viaInputs();
+    else if (k2 === 'picker' && kind === 'inputs') r = await viaPicker().catch((e) => ({ ok: false, error: e.message }));
   }
   if (r && r.ok) return { ok: true, note: tr('время поставлено: {d} {t} ✓', { d: r.date, t: r.time }) };
   if (r && r.error === 'day-disabled') return { ok: false, note: tr('TikTok не даёт выбрать эту дату — поставьте время сами') };
+  if (r && r.error === 'tz') return { ok: false, note: tr('в форме TikTok выбран другой часовой пояс ({z}) и переключить на местный не вышло — выберите «Местное время» сами', { z: r.tz || '?' }) };
   if (r && (r.error === 'hour-disabled' || r.error === 'minute-disabled')) return { ok: false, note: tr('TikTok не даёт выбрать {t} в этот день — поставьте время сами', { t: want }) };
   // не получилось: показываем, что сейчас стоит в форме, чтобы старое время не ушло незамеченным
-  const now = r && r.time ? ` (${tr('в форме сейчас {t}', { t: r.time })})` : '';
+  const now = r && (r.time || r.date) ? ` (${tr('в форме сейчас {t}', { t: [r.date, r.time].filter(Boolean).join(' ') })})` : '';
   return { ok: false, note: tr('⚠ время {t} поставить не удалось — выберите его в форме сами', { t: want }) + now };
 }
 
