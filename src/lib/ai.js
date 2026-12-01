@@ -36,6 +36,45 @@ const ClipItem = z.object({
 });
 const ClipsSchema = z.object({ clips: z.array(ClipItem) });
 const TitlesSchema = z.object({ titles: z.array(z.string()).describe('Exactly 3 new hook titles, best first') });
+// Правила кампании → чек-лист, который человек проверяет и утверждает.
+const num = (d) => z.number().nullable().describe(d + ' — null if the rules do not say');
+const CampaignSchema = z.object({
+  summary: z.string().describe('2–4 sentences: what this campaign is and the most important requirements, in the editor language'),
+  clip: z.object({
+    minSec: num('Minimum clip length in seconds'),
+    maxSec: num('Maximum clip length in seconds'),
+    look: z.array(z.string()).describe('What kind of moments/content the clips must contain, one short item each, in the editor language'),
+    forbidden: z.array(z.string()).describe('What must never appear in clips (content, topics, other brands, etc.), one short item each, in the editor language'),
+  }),
+  banner: z.object({
+    position: z
+      .enum(['top', 'center', 'bottom', 'top-left', 'top-right', 'bottom-left', 'bottom-right'])
+      .describe('Where on the vertical 9:16 video the banner must be; if the rules do not say, "top"'),
+    widthPct: num('Banner width as a percentage of the video width (e.g. "banner must take 30% of the screen width" → 30)'),
+    yPct: num('Exact vertical position of the banner centre as a percentage of the video height, only if the rules give one'),
+    timing: z.enum(['whole', 'range', 'last']).describe('"whole" — visible the whole clip; "range" — between "from" and "to" seconds; "last" — the last "lastSec" seconds'),
+    from: num('Start second when timing is "range"'),
+    to: num('End second when timing is "range"'),
+    lastSec: num('How many final seconds when timing is "last"'),
+    minSeconds: num('Minimum number of seconds the banner must be visible'),
+    notes: z.array(z.string()).describe('Other banner requirements not covered above (opacity, must not be covered, animation, etc.), in the editor language'),
+  }),
+  caption: z.object({
+    mustInclude: z.array(z.string()).describe('Exact texts, links, @mentions or promo codes that must be in the post description — copied verbatim from the rules'),
+    hashtags: z.array(z.string()).describe('Hashtags required by the rules, without #, verbatim'),
+    disclosure: z.boolean().describe('Whether the rules require marking the post as an ad / paid partnership'),
+    notes: z.array(z.string()).describe('Other description requirements, in the editor language'),
+  }),
+  platforms: z.array(z.string()).describe('Platforms allowed by the rules (e.g. TikTok, YouTube Shorts); empty if not stated'),
+  payout: z.object({
+    perThousand: num('Payment per 1000 views'),
+    currency: z.string().nullable().describe('Currency code or symbol, null if not stated'),
+    minViews: num('Minimum views for payment'),
+    notes: z.string().describe('Other payment conditions in one or two sentences, in the editor language; empty if none'),
+  }),
+  other: z.array(z.string()).describe('Any other mandatory rule not covered above, in the editor language'),
+  quotes: z.array(z.object({ rule: z.string().describe('Which requirement, in the editor language'), quote: z.string().describe('The exact sentence from the rules it comes from') })).describe('Source quote for every important requirement above'),
+});
 const RangeSchema = z.object({
   start: z.number().describe('New start, seconds from the beginning of the video'),
   end: z.number().describe('New end, seconds from the beginning of the video'),
@@ -101,9 +140,9 @@ function outputLanguage(settings) {
   return `${hooks} Write "about", "reason" and "note" in ${editor} (the editor language) — if the speech is in another language, "about" is a short translation of what is said.`;
 }
 
-// Правила отбора — из «Правил клипа» пользователя (нарезка стримов для TikTok, Shorts и Reels).
+// Правила отбора — из «Правил клипа» пользователя (нарезка стримов для TikTok и YouTube Shorts).
 function systemPrompt(settings) {
-  return `You are an editor who cuts streams (and other long videos) into clips that blow up on TikTok, YouTube Shorts and Instagram Reels.
+  return `You are an editor who cuts streams (and other long videos) into clips that blow up on TikTok and YouTube Shorts.
 
 You receive a timestamped transcript. Lines marked 🔊 had a sharp jump in loudness (shouting, laughter, banging the table — or a loud game sound); the number is how much louder than the surroundings, in dB. There is also a list of loud moments without words (often laughter or a scream).
 
@@ -131,6 +170,29 @@ HOOK: shown big at the top for the first 2 seconds — 3–6 words, ALL CAPS, pr
 Timestamps: use the transcript times; start at the beginning of a word and end at the end of a word.
 
 ${outputLanguage(settings)} Keywords and emoji words must be copied exactly from the transcript (same spelling) so the app can find them. Pick one keyword per phrase at most — it is shown in yellow.`;
+}
+
+// Правила кампании для нарезки: дописываются к общим правилам и важнее их.
+function campaignPrompt(campaign) {
+  const k = campaign && campaign.checklist;
+  if (!k) return '';
+  const c = k.clip || {};
+  const lines = [];
+  if (c.minSec || c.maxSec) lines.push(`- Clip length: ${c.minSec || 'any'}–${c.maxSec || 'any'} seconds.`);
+  for (const x of c.look || []) lines.push(`- Must be: ${x}`);
+  for (const x of c.forbidden || []) lines.push(`- Never include: ${x}`);
+  for (const x of k.other || []) lines.push(`- Also: ${x}`);
+  const rules = campaign.rules && campaign.rules.text ? `\n\nFull campaign rules for reference:\n<campaign_rules>\n${campaign.rules.text.slice(0, 20000)}\n</campaign_rules>` : '';
+  return `\n\nPAID CAMPAIGN "${campaign.name}". Clips are made for this advertiser and are only paid if they follow the campaign rules. These rules are mandatory and override the general rules above where they conflict. A banner ad will be added on top of the clip later — do not pick moments that would need the whole screen to be understood. Never credit, name or tag the streamer in hooks, captions or hashtags.\n${lines.join('\n')}${rules}`;
+}
+
+async function parseCampaign({ campaign, settings, key }) {
+  const text = campaign && campaign.rules && campaign.rules.text;
+  if (!text || text.trim().length < 20) throw new Error(tr('Сначала загрузите файл с правилами или вставьте их текст.'));
+  const editor = LANG_NAMES[settings.uiLang] || 'Russian';
+  const system = `You read the rules of a paid clipping campaign: an advertiser pays per 1000 views for short vertical clips (TikTok, YouTube Shorts) of streams that carry the advertiser's banner. Turn the rules into a precise checklist the clipping app can follow automatically.
+Only state what the rules actually say — never invent numbers or requirements; use null or an empty list when the rules are silent. Copy required texts, links, promo codes, @mentions and hashtags exactly. For every important requirement add the exact source sentence to "quotes". Write descriptions in ${editor}.`;
+  return ask({ system, user: `Campaign: "${campaign.name}"\n\n<campaign_rules>\n${text}\n</campaign_rules>`, schema: CampaignSchema, settings, key });
 }
 
 // ---------- Громкость ----------
@@ -256,10 +318,13 @@ function ask(opts) {
 
 const norm = (w) => String(w).toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 
-async function findClips({ project, words, settings, hint, count, minDuration, maxDuration, append, key, peaks }) {
+async function findClips({ project, words, settings, hint, count, minDuration, maxDuration, append, key, peaks, campaign }) {
   const n = count || settings.clipCount || 10;
-  const minD = minDuration || settings.minDuration || 20;
-  const maxD = Math.min(59, maxDuration || settings.maxDuration || 45);
+  const cr = (campaign && campaign.checklist && campaign.checklist.clip) || {};
+  // длина по правилам кампании важнее общих настроек
+  let minD = cr.minSec || minDuration || settings.minDuration || 20;
+  let maxD = Math.min(59, cr.maxSec || maxDuration || settings.maxDuration || 45);
+  if (!(maxD > minD)) minD = Math.max(3, maxD - 5);
   const L = loudness(peaks);
   const quiet = loudWithoutWords(L, words);
   const existing = append ? project.clips || [] : [];
@@ -276,7 +341,7 @@ Consider 25–30 candidates, rate them and return up to ${n} best clips with an 
 ${transcriptText(words, 0, Infinity, L)}
 </transcript>${quiet ? `\n\nLoud moments without words (seconds): ${quiet}` : ''}`;
 
-  const parsed = await ask({ system: systemPrompt(settings), user, schema: ClipsSchema, settings, key });
+  const parsed = await ask({ system: systemPrompt(settings) + campaignPrompt(campaign), user, schema: ClipsSchema, settings, key });
   const avg = (c) => {
     const v = [c.scores.emotion, c.scores.context, c.scores.watch, c.scores.share].map((x) => Math.max(1, Math.min(10, Number(x) || 1)));
     return v.reduce((a, b) => a + b, 0) / v.length;
@@ -328,8 +393,8 @@ ${transcriptText(words, 0, Infinity, L)}
 
 // ---------- Действия над одним клипом ----------
 
-async function clipAction({ project, words, clip, action, settings, key }) {
-  const sys = systemPrompt(settings);
+async function clipAction({ project, words, clip, action, settings, key, campaign }) {
+  const sys = systemPrompt(settings) + campaignPrompt(campaign);
   const ctxFrom = Math.max(0, clip.start - 45);
   const ctxTo = Math.min(project.duration, clip.end + 45);
   const head = `Video: "${project.name}". The current clip is ${fmt(clip.start)}–${fmt(clip.end)} s (${fmt(clip.end - clip.start)} s), title: "${clip.title}".`;
@@ -399,4 +464,4 @@ async function claudeStatus() {
   }
 }
 
-module.exports = { findClips, clipAction, buildSegments, claudeStatus, norm, loudness };
+module.exports = { findClips, clipAction, parseCampaign, buildSegments, claudeStatus, norm, loudness };

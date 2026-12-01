@@ -1,8 +1,11 @@
 #!/bin/bash
-# Собирает вспомогательную утилиту поиска лиц (Apple Vision). Нужны Xcode Command Line Tools.
+# Собирает вспомогательные утилиты (Swift). Нужны Xcode Command Line Tools.
 set -e
 cd "$(dirname "$0")/.."
 mkdir -p bin
-if [ bin/facetrack -nt helper/facetrack.swift ]; then exit 0; fi
-swiftc -O -target arm64-apple-macos12 helper/facetrack.swift -o bin/facetrack
-echo "built bin/facetrack"
+# поиск лиц (Apple Vision) и текст из PDF с правилами кампании (PDFKit)
+for name in facetrack pdftext; do
+  if [ bin/$name -nt helper/$name.swift ]; then continue; fi
+  swiftc -O -target arm64-apple-macos12 helper/$name.swift -o bin/$name
+  echo "built bin/$name"
+done

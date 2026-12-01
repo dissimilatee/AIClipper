@@ -314,3 +314,17 @@ input[type=date], input[type=datetime-local] { color-scheme: dark; }
 .plan-run { margin: 10px 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); }
 .plan-run .report-wrap { max-height: 220px; margin-top: 8px; }
 .plan-run td.warn, .plan-run tr.warn td { color: var(--warn, #e8a33d); }
+/* кампания */
+.home-camp { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.home-camp select { width: auto; max-width: 260px; }
+.cp-banner { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+.cp-banner img, .cp-banner video { max-width: 140px; max-height: 70px; border-radius: 4px; background: repeating-conic-gradient(#333 0 25%, #222 0 50%) 0 0 / 12px 12px; border: 1px solid var(--line); }
+.cp-check { margin: 8px 0; }
+.cp-sec { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 8px 0; background: var(--panel2); }
+.cp-sec > b { display: block; margin-bottom: 4px; }
+.cp-sec .row.gap > .field { flex: 1; min-width: 0; }
+.cp-sum { background: var(--panel2); border-radius: 8px; padding: 8px 10px; }
+.cp-check details p { margin: 4px 0; }
+#cp-approved .warn { color: var(--warn); }
+.cp-sec .row.gap { flex-wrap: wrap; }
+.cp-sec .row.gap > .field { min-width: 110px; }

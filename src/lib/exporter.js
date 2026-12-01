@@ -9,14 +9,16 @@ const { bins, run } = require('./tools');
 const Layout = require('../shared/layout');
 const Cuts = require('../shared/cuts');
 const ClipCaption = require('../shared/caption');
+const campaigns = require('./campaigns');
 
-// Папка с готовыми клипами: «Клипы <ник стримера>» (по «Порядку монтажа»).
+// Папка с готовыми клипами: «Клипы». Старые проекты, где клипы уже лежат в «Клипы <ник>», продолжают писать туда.
 function nickOf(handle) {
   return String(handle || '').trim().replace(/^@+/, '').replace(/[\\/:*?"<>|]/g, '').trim();
 }
 function clipsDir(project) {
   const nick = nickOf(project.style && project.style.handle);
-  return path.join(project.dir, nick ? `${tr('Клипы')} ${nick}` : tr('Клипы'));
+  const old = nick ? path.join(project.dir, `${tr('Клипы')} ${nick}`) : null;
+  return old && fs.existsSync(old) ? old : path.join(project.dir, tr('Клипы'));
 }
 const clipFileName = (index) => `clip_${String(index + 1).padStart(2, '0')}.mp4`;
 
@@ -144,7 +146,8 @@ function concatGraph(segs, clipStart, hasAudio) {
   return parts.join(';');
 }
 
-async function exportClip({ project, clip, index, frames, settings, key, words, peaks }, onProgress) {
+// banner: { path, kind: image|gif|video, w, h, cfg } — баннер кампании (см. campaigns.js), поверх всего кадра
+async function exportClip({ project, clip, index, frames, settings, key, words, peaks, banner }, onProgress) {
   const { ffmpeg } = bins();
   if (!ffmpeg) throw new Error(tr('Не найден ffmpeg. Установите: brew install ffmpeg'));
   const exportsDir = clipsDir(project);
@@ -191,18 +194,35 @@ async function exportClip({ project, clip, index, frames, settings, key, words, 
     } else {
       graph = videoGraph(project, clip, tmp, duration, fps, '[0:v]', null, filler && filler.index);
     }
+    // баннер кампании — самым верхним слоем, чтобы его ничего не перекрывало
+    const box = banner && Layout.bannerBox(banner.cfg, banner.w, banner.h);
+    const win = box && Layout.bannerWindow(banner.cfg, duration);
+    const withBanner = Boolean(box && win && fs.existsSync(banner.path));
+    const vEnd = withBanner ? '[pre]' : '[v]';
     if (hasOverlay) {
-      graph += `;[1:v]format=yuva420p,setpts=PTS-STARTPTS[ov];[base]format=yuv420p[basey];[basey][ov]overlay=0:0:eof_action=pass:format=yuv420[v]`;
+      graph += `;[1:v]format=yuva420p,setpts=PTS-STARTPTS[ov];[base]format=yuv420p[basey];[basey][ov]overlay=0:0:eof_action=pass:format=yuv420${vEnd}`;
     } else {
-      graph += `;[base]format=yuv420p[v]`;
+      graph += `;[base]format=yuv420p${vEnd}`;
     }
     const inputs = (hwDecode) => {
       const hw = hwDecode ? ['-hwaccel', 'videotoolbox'] : [];
       const a = ['-y', '-hide_banner', '-nostats', ...hw, '-ss', clip.start.toFixed(3), '-t', span.toFixed(3), '-i', project.sourcePath];
       if (hasOverlay) a.push('-f', 'concat', '-safe', '0', '-i', path.join(tmp, 'overlay.txt'));
       if (filler) a.push('-stream_loop', '-1', ...hw, '-ss', filler.offset.toFixed(3), '-i', filler.path);
+      // баннер: картинка — один кадр по кругу, GIF и видео — по кругу (прозрачность сохраняется, без аппаратного декодера)
+      if (withBanner) {
+        if (banner.kind === 'image') a.push('-loop', '1', '-framerate', String(fps), '-i', banner.path);
+        else if (banner.kind === 'gif') a.push('-ignore_loop', '0', '-i', banner.path);
+        else a.push('-stream_loop', '-1', '-i', banner.path);
+      }
       return a;
     };
+    const bannerIndex = 1 + (hasOverlay ? 1 : 0) + (filler ? 1 : 0);
+    if (withBanner) {
+      graph +=
+        `;[${bannerIndex}:v]scale=${box.w}:${box.h}:flags=lanczos,format=rgba,setpts=PTS-STARTPTS+${win[0].toFixed(3)}/TB[bn]` +
+        `;[pre][bn]overlay=${box.x}:${box.y}:enable='between(t,${win[0].toFixed(3)},${win[1].toFixed(3)})':eof_action=pass,format=yuv420p[v]`;
+    }
     const common = ['-filter_complex', graph, '-map', '[v]'];
     if (project.hasAudio) {
       if (audioOut) common.push('-map', audioOut);
@@ -237,14 +257,12 @@ async function exportClip({ project, clip, index, frames, settings, key, words, 
   }
 }
 
-// «подписи.md»: для каждого клипа — хук, описание, ник стримера, 3–5 хэштегов и строка с текстом кампании.
+// «подписи.md»: для каждого клипа — хук, описание, 3–5 хэштегов и строка с текстом кампании.
 // Вызывается при экспорте и при каждом сохранении проекта (syncCaptions), чтобы файл не отставал от правок.
 function captionEntry(project, clip) {
-  const nick = nickOf(project.style && project.style.handle);
-  const p = ClipCaption.parts(clip, { nick: nick ? '@' + nick : '', campaign: project.style && project.style.campaign });
+  const p = ClipCaption.parts(clip, ClipCaption.campaignOpts(project.style, campaigns.forProject(project)));
   return {
     hook: p.hook,
-    nick: p.nick || '@' + tr('ник_стримера'),
     tags: p.tags.join(' '),
     campaign: p.campaign || tr('[текст кампании]'),
     caption: p.desc,
@@ -267,7 +285,7 @@ function writeCaptionsMany(dir, entries) {
   const md = [`# ${tr('Подписи')}`, ''];
   for (const f of Object.keys(all).sort()) {
     const e = all[f];
-    md.push(`## ${f}`, '', e.hook, ...(e.caption ? [e.caption] : []), e.nick, e.tags, e.campaign, '');
+    md.push(`## ${f}`, '', e.hook, ...(e.caption ? [e.caption] : []), e.tags, e.campaign, '');
   }
   fs.writeFileSync(path.join(dir, tr('подписи') + '.md'), md.join('\n'));
 }

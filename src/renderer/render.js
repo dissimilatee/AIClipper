@@ -44,7 +44,7 @@
     },
   };
 
-  // По «Стилю клипа»: хук крупно сверху первые 2 секунды капсом, ник стримера мелко внизу весь клип.
+  // По «Стилю клипа»: хук крупно сверху первые 2 секунды капсом. Ника стримера в кадре нет (кампании это запрещают).
   const DEFAULT_STYLE = {
     preset: 'stream',
     ...PRESETS.stream,
@@ -59,7 +59,6 @@
     titleMode: 'first', // first | always
     titleSeconds: 2,
     titleUpper: true,
-    handle: '', // ник стримера, рисуется внизу кадра
     campaign: '', // текст кампании для «подписи.md»
     safeZones: false,
   };
@@ -323,30 +322,6 @@
     return box;
   }
 
-  // Ник стримера мелко внизу — над зоной кнопок и описания платформ.
-  const handleText = (h) => {
-    const t = String(h || '').trim();
-    return t && !t.startsWith('@') ? '@' + t.replace(/\s+/g, '') : t;
-  };
-  function drawHandle(ctx, W, H, handle) {
-    const text = handleText(handle);
-    if (!text) return null;
-    const px = 0.024 * H;
-    ctx.save();
-    ctx.font = `700 ${Math.round(px)}px "Helvetica Neue", Arial, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.globalAlpha = 0.85;
-    ctx.shadowColor = 'rgba(0,0,0,0.8)';
-    ctx.shadowBlur = px * 0.35;
-    ctx.fillStyle = '#FFFFFF';
-    const y = 0.765 * H;
-    ctx.fillText(text, W / 2, y);
-    const w = ctx.measureText(text).width;
-    ctx.restore();
-    return { x: (W - w) / 2, y: y - px * 0.7, w, h: px * 1.4 };
-  }
-
   // Где стоят субтитры и заголовок у этого клипа (доли высоты кадра).
   // Своё положение клипа (перетащили на превью) важнее; иначе в режимах «два спикера»/«Стрим»
   // субтитры стоят на линии раздела, в остальных — по стилю проекта.
@@ -360,6 +335,19 @@
     if (project && window.ClipTracking.hasFiller(clip)) capY = compute(project.width, project.height, clip, 0).boundary;
     if (Number.isFinite(clip.capY)) capY = clip.capY;
     if (Number.isFinite(clip.titleY)) titleY = clip.titleY;
+    // баннер кампании нельзя перекрывать: субтитры и заголовок уходят под него (или над ним, если снизу нет места)
+    const z = project && project.bannerZone;
+    if (z) {
+      const away = (y, half) => {
+        if (y + half < z.y0 || y - half > z.y1) return y;
+        const below = z.y1 + half + 0.01;
+        const above = z.y0 - half - 0.01;
+        if (below <= 0.8) return below;
+        return above >= 0.06 ? above : y;
+      };
+      capY = away(capY, (style.fontSize || 0.05) * 0.9);
+      titleY = away(titleY, (style.titleSize || 0.045) * 1.1);
+    }
     return { capY, titleY };
   }
 
@@ -367,8 +355,7 @@
   function drawOverlay(ctx, W, H, { clip, groups, style, state, project }) {
     const pos = overlayPos(clip, style, project);
     style = { ...style, posY: pos.capY, titleY: pos.titleY };
-    const boxes = { title: null, caption: null, handle: null };
-    if (style.handle) boxes.handle = drawHandle(ctx, W, H, style.handle);
+    const boxes = { title: null, caption: null };
     if (state.titleOn) boxes.title = drawTitle(ctx, W, H, clip.title, style);
     if (state.gi >= 0 && groups[state.gi]) boxes.caption = drawCaption(ctx, W, H, groups[state.gi], state.wi, style, clip, state.t || 0);
     return boxes;
@@ -523,7 +510,7 @@
       if (last && last.key === key) last.b = b;
       else intervals.push({ a, b, key, st });
     }
-    if (!style.handle && intervals.every((it) => it.st.gi < 0 && !it.st.titleOn)) return [];
+    if (intervals.every((it) => it.st.gi < 0 && !it.st.titleOn)) return [];
 
     const canvas = new OffscreenCanvas(OUT_W, OUT_H);
     const ctx = canvas.getContext('2d');
@@ -551,7 +538,6 @@
     stateAt,
     drawOverlay,
     overlayPos,
-    handleText,
     drawVideo,
     drawSafeZones,
     renderOverlayFrames,

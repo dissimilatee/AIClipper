@@ -14,7 +14,7 @@
   <section id="screen-home" class="screen active">
     <div class="home-wrap">
       <div class="hero">
-        <h1>Нарезка длинных видео<br /><span>в Shorts, TikTok и Reels</span></h1>
+        <h1>Нарезка длинных видео<br /><span>в TikTok и YouTube Shorts</span></h1>
         <p class="muted">ИИ находит лучшие моменты, делает вертикальный кадр 9:16, субтитры и заголовок.</p>
         <div id="dropzone">
           <div class="dz-icon">⬇︎</div>
@@ -26,6 +26,7 @@
           <input id="url-input" type="text" placeholder="…или вставьте ссылку на YouTube" />
           <button id="btn-url" class="primary">Загрузить</button>
         </div>
+        <label class="home-camp small muted">Кампания для новых видео <select id="home-camp"></select></label>
         <div id="deps-warn"></div>
       </div>
       <div class="projects">
@@ -104,6 +105,7 @@
           <button data-tab="clip" class="tab active">Клип</button>
           <button data-tab="style" class="tab">Стиль</button>
           <button data-tab="text" class="tab">Текст</button>
+          <button data-tab="camp" class="tab">Кампания</button>
         </div>
 
         <div class="tab-pane active" data-pane="clip">
@@ -209,9 +211,6 @@
               <div class="pub-row" data-p="yt"><b>YouTube Shorts</b>
                 <button class="primary tiny" data-upload>Загрузить</button><button class="ghost tiny" data-copy="title">Скопировать заголовок</button><button class="ghost tiny" data-copy="desc">Скопировать описание</button>
                 <button class="ghost tiny" data-open>в браузере</button><label class="chk small"><input type="checkbox" data-target /> грузить сюда</label><label class="chk small"><input type="checkbox" data-posted /> выложено</label></div>
-              <div class="pub-row" data-p="ig"><b>Instagram Reels</b>
-                <button class="primary tiny" data-upload>Загрузить</button><button class="ghost tiny" data-copy="text">Скопировать текст</button>
-                <button class="ghost tiny" data-open>в браузере</button><label class="chk small"><input type="checkbox" data-target /> грузить сюда</label><label class="chk small"><input type="checkbox" data-posted /> выложено</label></div>
             </div>
           </div>
         </div>
@@ -245,7 +244,6 @@
           <label class="chk"><input type="checkbox" id="s-tupper" /> Хук ЗАГЛАВНЫМИ</label>
 
           <h4>Подпись</h4>
-          <label class="field">Ник стримера — мелко внизу всего клипа <input id="s-handle" type="text" placeholder="@nickname" /></label>
           <label class="field">Текст кампании — для файла «подписи.md» <textarea id="s-campaign" rows="2" placeholder="[текст кампании]"></textarea></label>
 
           <details class="fine">
@@ -284,6 +282,30 @@
 
           <h4>Превью</h4>
           <label class="chk" data-help="safe"><input type="checkbox" id="s-safe" /> Показать зоны интерфейса платформ</label>
+        </div>
+
+        <div class="tab-pane" data-pane="camp">
+          <p class="small muted">Кампания — правила рекламодателя и его баннер. ИИ режет клипы по этим правилам, а экспорт вставляет баннер туда и тогда, где требуют правила. Другая кампания — другие правила и другой баннер.</p>
+          <label class="field">Кампания этого проекта <select id="cp-select"></select></label>
+          <div class="row gap"><button id="cp-new" class="ghost small">＋ Новая кампания</button><button id="cp-delete" class="ghost small danger hidden">Удалить кампанию</button></div>
+          <div id="cp-body" class="hidden">
+            <label class="field">Название <input id="cp-name" type="text" maxlength="60" /></label>
+
+            <h4>1. Правила кампании</h4>
+            <div id="cp-rules-info" class="small muted"></div>
+            <div class="row gap"><button id="cp-rules-file" class="ghost small">Загрузить файл с правилами…</button></div>
+            <label class="field small">…или вставьте текст правил <textarea id="cp-rules-text" rows="5" placeholder="Текст правил кампании"></textarea></label>
+
+            <h4>2. Баннер</h4>
+            <div id="cp-banner-info" class="cp-banner"></div>
+            <div class="row gap"><button id="cp-banner-file" class="ghost small">Выбрать баннер…</button></div>
+
+            <h4>3. Что требуют правила</h4>
+            <div class="row gap"><button id="cp-parse" class="primary small">Разобрать правила ИИ</button><span id="cp-parse-status" class="small muted"></span></div>
+            <div id="cp-check" class="cp-check"></div>
+            <div id="cp-approve-row" class="row gap hidden"><button id="cp-approve" class="primary small">Утвердить правила</button><span id="cp-approved" class="small"></span></div>
+            <div class="row gap"><button id="cp-recut" class="ghost small">Нарезать заново по правилам…</button></div>
+          </div>
         </div>
 
         <div class="tab-pane" data-pane="text">
@@ -348,7 +370,7 @@
         <label class="field">Мин. длина, с <input id="set-min" type="number" min="5" max="59" /></label>
         <label class="field">Макс. длина, с <input id="set-max" type="number" min="5" max="59" /></label>
       </div>
-      <p class="small muted">Лимиты длины: YouTube Shorts — до 3 мин, Reels — до 3 мин, TikTok — до 10 мин. Лучше всего заходят 20–60 с.</p>
+      <p class="small muted">Лимиты длины: YouTube Shorts — до 3 мин, TikTok — до 10 мин. Лучше всего заходят 20–60 с.</p>
       <label class="chk"><input type="checkbox" id="set-loudnorm" /> Выравнивать громкость (−14 LUFS)</label>
       <label class="chk"><input type="checkbox" id="set-updates" /> Проверять обновления при запуске</label>
       <button id="set-tour" class="ghost small">Показать подсказки снова</button>
@@ -391,7 +413,7 @@
     <div class="report-wrap"><table class="report" id="report-table"></table></div>
     <div class="row gap end"><button id="report-folder" class="ghost">Открыть папку с клипами</button><button id="report-close" class="primary">Закрыть</button></div></div></div>
   <div id="modal-plan" class="modal hidden"><div class="modal-card wide"><h2>План публикаций</h2>
-    <p class="small muted">Отметьте галочкой клипы, которые хотите выложить, и в колонках TT / YT / IG — куда грузить каждый. «Распределить выбранные» расставит время по дням (лучшие первыми); время любого клипа можно поменять руками. Потом у клипа «Загрузить» → на площадке «Запланировать». TikTok планирует максимум на 30 дней вперёд, Reels — на 29, YouTube — без ограничений.</p>
+    <p class="small muted">Отметьте галочкой клипы, которые хотите выложить, и в колонках TT / YT — куда грузить каждый. «Распределить выбранные» расставит время по дням (лучшие первыми); время любого клипа можно поменять руками. Потом у клипа «Загрузить» → на площадке «Запланировать». TikTok планирует максимум на 30 дней вперёд, YouTube — без ограничений.</p>
     <div class="row gap wrap plan-opts">
       <label class="field small">Первый день <input id="plan-start" type="date" /></label>
       <label class="field small">Время за день (3–5 раз) <input id="plan-times" type="text" placeholder="12:00, 16:00, 20:00" /></label>
@@ -400,10 +422,10 @@
     <div class="report-wrap"><table class="report" id="plan-table"></table></div>
     <div id="plan-run" class="plan-run hidden"><div class="row gap"><b id="plan-run-title"></b><span class="grow"></span><button id="plan-run-stop" class="ghost small">Остановить после текущего</button></div>
       <div class="report-wrap"><table class="report" id="plan-run-table"></table></div></div>
-    <p class="small muted">«Выложить по плану в TikTok» — программа сама по очереди загрузит выбранные клипы в TikTok аккаунта этого профиля, впишет подпись, поставит время и нажмёт «Запланировать»; дальше TikTok опубликует их в своё время, даже если компьютер выключен. Перед каждым нажатием подпись и время на странице сверяются с программой — если что-то не совпало, клип не публикуется, а окно остаётся открытым. YouTube и Instagram пока — кнопкой «Загрузить» у клипа.</p>
+    <p class="small muted">«Выложить по плану в TikTok» — программа сама по очереди загрузит выбранные клипы в TikTok аккаунта этого профиля, впишет подпись, поставит время и нажмёт «Запланировать»; дальше TikTok опубликует их в своё время, даже если компьютер выключен. Перед каждым нажатием подпись и время на странице сверяются с программой — если что-то не совпало, клип не публикуется, а окно остаётся открытым. YouTube пока — кнопкой «Загрузить» у клипа.</p>
     <div class="row gap end"><button id="plan-clear" class="ghost">Убрать время у выбранных</button><button id="plan-make" class="ghost">Распределить выбранные</button><button id="plan-auto" class="ghost">🚀 Выложить по плану в TikTok</button><button id="plan-close" class="primary">Готово</button></div></div></div>
   <div id="modal-profiles" class="modal hidden"><div class="modal-card wide"><h2>Профили и аккаунты</h2>
-    <p class="small muted">У каждого профиля свои проекты и свой вход в TikTok, YouTube и Instagram. Клип всегда загружается в аккаунт профиля, к которому относится его проект, — даже если сейчас выбран другой. Название профиля можно поменять прямо в поле.</p>
+    <p class="small muted">У каждого профиля свои проекты и свой вход в TikTok и YouTube. Клип всегда загружается в аккаунт профиля, к которому относится его проект, — даже если сейчас выбран другой. Название профиля можно поменять прямо в поле.</p>
     <div id="prof-cards" class="prof-cards"></div>
     <div class="row gap end"><button id="prof-close" class="primary">Готово</button></div></div></div>
   <div id="modal-stats" class="modal hidden"><div class="modal-card wide"><h2 id="stats-title">Статистика</h2>
@@ -413,7 +435,7 @@
       <button id="stats-refresh" class="ghost small">Обновить</button></div>
     <div id="stats-sum" class="stats-sum"></div>
     <div class="report-wrap"><table class="report" id="stats-table"></table></div>
-    <p class="small muted">Данные берутся из TikTok Studio и YouTube Studio аккаунта этого профиля (как вы их видите сами); программа ничего там не меняет. Нажмите на ролик, чтобы открыть его. Instagram пока без статистики.</p>
+    <p class="small muted">Данные берутся из TikTok Studio и YouTube Studio аккаунта этого профиля (как вы их видите сами); программа ничего там не меняет. Нажмите на ролик, чтобы открыть его.</p>
     <div class="row gap end"><button id="stats-close" class="primary">Закрыть</button></div></div></div>
   <div id="help-tip" class="help-tip hidden"></div>
   <div id="toasts"></div>

@@ -1,4 +1,4 @@
-// Профили: у каждого свои проекты и свой вход в TikTok / YouTube / Instagram.
+// Профили: у каждого свои проекты и свой вход в TikTok / YouTube.
 // Вход хранится в отдельной сессии браузера (partition) — аккаунт из одного профиля
 // никогда не попадёт в загрузку из другого.
 const { session, BrowserWindow, app } = require('electron');
@@ -58,14 +58,6 @@ const PLATFORMS = {
     cookie: 'SAPISID',
     cookieDomain: 'youtube.com',
     login: 'https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fstudio.youtube.com%2F',
-  },
-  ig: {
-    name: 'Instagram',
-    domains: ['instagram.com', 'facebook.com'],
-    origins: ['https://www.instagram.com', 'https://www.facebook.com', 'https://business.facebook.com'],
-    cookie: 'sessionid',
-    cookieDomain: 'instagram.com',
-    login: 'https://www.instagram.com/accounts/login/',
   },
 };
 

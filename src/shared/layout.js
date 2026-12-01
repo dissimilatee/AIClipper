@@ -153,5 +153,52 @@
     return cropRect(srcW, srcH, zoom, clip.cropX, clip.cropY, ar);
   }
 
-  return { OUT_W, OUT_H, compute, cropRect, streamGeom, fillerOffset, STREAM_DEFAULTS };
+  // ---- Баннер кампании ----
+  // Центр баннера по позиции из правил (доли кадра). Верх и низ — вне зон, где TikTok и Shorts рисуют
+  // свои кнопки и описание; края — с отступом.
+  const BANNER_AT = {
+    top: [0.5, 0.14],
+    center: [0.5, 0.5],
+    bottom: [0.5, 0.7],
+    'top-left': [0.27, 0.14],
+    'top-right': [0.73, 0.14],
+    'bottom-left': [0.27, 0.7],
+    'bottom-right': [0.73, 0.7],
+  };
+  // cfg — banner из чек-листа кампании; natW×natH — размер файла баннера. Возвращает рамку в пикселях кадра 1080×1920.
+  function bannerBox(cfg, natW, natH) {
+    if (!cfg || !natW || !natH) return null;
+    const pct = Number(cfg.widthPct) > 0 ? Math.min(100, Math.max(10, Number(cfg.widthPct))) : 60;
+    let w = Math.round((OUT_W * pct) / 100 / 2) * 2;
+    let h = Math.round((w * natH) / natW / 2) * 2;
+    if (h > OUT_H * 0.4) {
+      h = Math.round((OUT_H * 0.4) / 2) * 2;
+      w = Math.round((h * natW) / natH / 2) * 2;
+    }
+    const [cx, cy0] = BANNER_AT[cfg.position] || BANNER_AT.top;
+    const cy = Number(cfg.yPct) > 0 ? Math.min(100, Number(cfg.yPct)) / 100 : cy0;
+    const x = Math.round(Math.min(OUT_W - w, Math.max(0, cx * OUT_W - w / 2)));
+    const y = Math.round(Math.min(OUT_H - h, Math.max(0, cy * OUT_H - h / 2)));
+    return { x, y, w, h };
+  }
+  // Когда баннер виден в клипе длиной duration: [от, до] в секундах готового клипа.
+  function bannerWindow(cfg, duration) {
+    if (!cfg) return null;
+    let a = 0;
+    let b = duration;
+    if (cfg.timing === 'range') {
+      a = Math.max(0, Number(cfg.from) || 0);
+      b = Number(cfg.to) > a ? Math.min(duration, Number(cfg.to)) : duration;
+    } else if (cfg.timing === 'last') {
+      const n = Number(cfg.lastSec) > 0 ? Number(cfg.lastSec) : duration;
+      a = Math.max(0, duration - n);
+    }
+    // правила требуют минимум секунд — сначала продлеваем к концу клипа, потом к началу
+    const min = Number(cfg.minSeconds) || 0;
+    if (min && b - a < min) b = Math.min(duration, a + min);
+    if (min && b - a < min) a = Math.max(0, b - min);
+    return a < b ? [a, b] : null;
+  }
+
+  return { OUT_W, OUT_H, compute, cropRect, streamGeom, fillerOffset, STREAM_DEFAULTS, bannerBox, bannerWindow };
 });

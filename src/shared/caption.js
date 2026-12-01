@@ -23,31 +23,45 @@
     return out;
   }
 
-  // nick — уже готовый «@ник» или '' ; campaign — строка кампании.
-  function parts(clip, { nick = '', campaign = '' } = {}) {
-    const tags = cleanTags(clip.hashtags || []).slice(0, MAX_TAGS).map((h) => '#' + h);
+  // opts.campaign — строка (или строки) кампании: обязательные тексты, ссылки, промокоды.
+  // opts.requiredTags — хэштеги, которых требуют правила кампании: они идут первыми и всегда целиком,
+  // свои хэштеги клипа добавляются до общего лимита. Ника стримера в подписи нет (кампании это запрещают).
+  function parts(clip, { campaign = '', requiredTags = [] } = {}) {
+    const req = cleanTags(requiredTags);
+    const reqKeys = new Set(req.map((t) => t.toLocaleLowerCase()));
+    const own = cleanTags(clip.hashtags || []).filter((t) => !reqKeys.has(t.toLocaleLowerCase()));
+    const tags = [...req, ...own.slice(0, Math.max(0, MAX_TAGS - req.length))].map((h) => '#' + h);
+    const camp = [...new Set((Array.isArray(campaign) ? campaign : [campaign]).map((x) => String(x || '').trim()).filter(Boolean))].join(' ');
     return {
       hook: String(clip.title || '').trim().toLocaleUpperCase(),
       desc: String(clip.caption || '').replace(/\s+/g, ' ').trim(),
-      nick: String(nick || '').trim(),
-      campaign: String(campaign || '').trim(),
+      campaign: camp,
       tags,
     };
   }
 
-  // kind: 'text' (TikTok/Reels), 'title' и 'desc' (YouTube), 'lines' (что впечатать в поле TikTok:
+  // Подпись по кампании: строка style.campaign + обязательные тексты из утверждённых правил
+  function campaignOpts(style, campaign) {
+    const k = campaign && campaign.checklist && campaign.checklist.caption;
+    return {
+      campaign: [(style && style.campaign) || '', ...((k && k.mustInclude) || [])],
+      requiredTags: (k && k.hashtags) || [],
+    };
+  }
+
+  // kind: 'text' (TikTok), 'title' и 'desc' (YouTube), 'lines' (что впечатать в поле TikTok:
   // хэштеги последней строкой, после них Enter не нужен — он выбрал бы подсказку)
   function build(clip, opts, kind) {
     const p = parts(clip, opts);
     if (kind === 'title') return p.hook.slice(0, 100);
-    if (kind === 'desc') return [p.desc, p.nick, p.campaign, [...new Set([...p.tags, '#shorts'])].join(' ')].filter(Boolean).join('\n\n');
-    if (kind === 'lines') return [p.hook, p.desc, p.nick, p.campaign, p.tags.join(' ')].filter(Boolean);
-    return [p.hook, p.desc, p.nick, p.tags.join(' '), p.campaign].filter(Boolean).join('\n');
+    if (kind === 'desc') return [p.desc, p.campaign, [...new Set([...p.tags, '#shorts'])].join(' ')].filter(Boolean).join('\n\n');
+    if (kind === 'lines') return [p.hook, p.desc, p.campaign, p.tags.join(' ')].filter(Boolean);
+    return [p.hook, p.desc, p.tags.join(' '), p.campaign].filter(Boolean).join('\n');
   }
 
   // Сравнение «что в программе» и «что на странице»: без пробелов, переводов строк и невидимых символов.
-  const norm = (s) => String(s || '').toLocaleLowerCase().replace(/[\s​-‏⁠﻿]+/g, '');
+  const norm = (s) => String(s || '').toLocaleLowerCase().replace(/[\s\u200b-\u200f\u2060\ufeff]+/g, '');
   const same = (a, b) => norm(a) === norm(b);
 
-  return { MAX_TAGS, cleanTags, parts, build, norm, same };
+  return { MAX_TAGS, cleanTags, parts, build, norm, same, campaignOpts };
 });

@@ -23,6 +23,7 @@ const DEFAULTS = {
   customStyles: [], // свои шаблоны субтитров: [{ name, style }]
   profiles: [], // [{ id: 'p1'|'p2'|'p3', name }] — свои названия профилей
   activeProfile: 'p1',
+  activeCampaign: null, // кампания для новых видео (id из campaigns/)
   fillerPath: '', // «Игра снизу»: видео с геймплеем, которое подкладывается под подкаст
 };
 

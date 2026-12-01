@@ -156,6 +156,7 @@ const style = () => state.project.style;
 async function refreshHome() {
   [state.settings, state.deps, state.claude] = await Promise.all([api.getSettings(), api.checkDeps(), api.claudeStatus()]);
   await loadProfiles();
+  loadCampaigns().catch(() => {});
   renderDeps();
   const list = await api.listProjects();
   const el = $('#project-list');
@@ -431,6 +432,8 @@ function openEditor(p) {
   selectClip(state.clipId);
   resetHistory();
   syncPostedFromStats();
+  state.campaign = null;
+  loadProjectCampaign().catch((e) => toast(e.message, 'err'));
   if (state.settings && !state.settings.tourDone) setTimeout(startTour, 700);
 }
 
@@ -465,7 +468,7 @@ function renderClipList() {
       <canvas class="c-thumb" width="108" height="192"></canvas><div class="c-info">
       <div class="c-top"><input type="checkbox" class="c-sel" ${c.selected ? 'checked' : ''} title="${tr('Включить в экспорт')}">
       <span class="muted small">#${i + 1}</span>${c.score ? `<span class="score ${c.score >= 80 ? 'hi' : ''}" title="${esc(tr('Оценка 1–10'))}">${(c.score / 10).toFixed(1)}</span>` : ''}
-      ${c.exportedPath ? `<span class="c-done">${tr('✓ экспорт')}</span>` : ''}${c.posted ? `<span class="c-posted">${['yt', 'tt', 'ig'].filter((k) => c.posted[k]).map((k) => ({ yt: 'YT', tt: 'TT', ig: 'IG' })[k]).join(' ')}</span>` : ''}${c.plan ? `<span class="c-plan" title="${esc(tr('Запланировано'))}">📅 ${esc(fmtPlan(c.plan))}</span>` : ''}${c.targets && PLATFORMS.some((k) => !targetsOf(c)[k]) ? `<span class="c-targets" title="${esc(tr('Куда грузить'))}">→ ${PLATFORMS.filter((k) => targetsOf(c)[k]).map((k) => PF_SHORT[k]).join(' ') || '—'}</span>` : ''}${clipViewsBadge(c)}</div>
+      ${c.exportedPath ? `<span class="c-done">${tr('✓ экспорт')}</span>` : ''}${c.posted ? `<span class="c-posted">${['tt', 'yt'].filter((k) => c.posted[k]).map((k) => ({ yt: 'YT', tt: 'TT' })[k]).join(' ')}</span>` : ''}${c.plan ? `<span class="c-plan" title="${esc(tr('Запланировано'))}">📅 ${esc(fmtPlan(c.plan))}</span>` : ''}${c.targets && PLATFORMS.some((k) => !targetsOf(c)[k]) ? `<span class="c-targets" title="${esc(tr('Куда грузить'))}">→ ${PLATFORMS.filter((k) => targetsOf(c)[k]).map((k) => PF_SHORT[k]).join(' ') || '—'}</span>` : ''}${clipViewsBadge(c)}</div>
       <div class="c-title">${esc(c.title || tr('Без названия'))}</div>
       <div class="c-meta"><span class="mono">${fmtTime(c.start, false)}–${fmtTime(c.end, false)}</span><span>${tr('{s} с', { s: Math.round(getTimeline(c).duration) })}</span></div>
       <div class="c-prog hidden"><i></i></div></div></div>`
@@ -936,7 +939,7 @@ const STYLE_FIELDS = [
   ['#s-kind', 'captionStyle'], ['#s-anim', 'animate'], ['#s-kw', 'keywords', 'check'], ['#s-kwcolor', 'keywordColor'],
   ['#s-emoji', 'emojis', 'check'], ['#s-tmode', 'titleMode'], ['#s-tsec', 'titleSeconds', 'num'],
   ['#s-tsize', 'titleSize', 'num'], ['#s-ty', 'titleY', 'num'], ['#s-tcolor', 'titleColor'], ['#s-tbg', 'titleBg'], ['#s-safe', 'safeZones', 'check'],
-  ['#s-tupper', 'titleUpper', 'check'], ['#s-handle', 'handle'], ['#s-campaign', 'campaign'],
+  ['#s-tupper', 'titleUpper', 'check'], ['#s-campaign', 'campaign'],
 ];
 // Поля, которые меняют только «тонкая настройка» — после правки шаблон считается изменённым.
 const PRESET_KEYS = new Set(Object.keys(R.PRESETS.classic));
@@ -1444,6 +1447,7 @@ function frame() {
       ctx.restore();
     }
   }
+  drawBanner(ctx, W, H, t, tl.duration);
   if (st.safeZones) R.drawSafeZones(ctx, W, H);
   $('#time').textContent = `${fmtTime(Math.max(0, t))} / ${fmtTime(tl.duration)}`;
   drawTimeline();
@@ -1660,7 +1664,7 @@ async function exportClips(clips) {
     // Конвейер: пока ffmpeg кодирует клип, программа уже рисует субтитры следующего (1–5 с на клип).
     // Если следующий клип успели поправить, его субтитры рисуются заново — в файл всегда идёт текущее.
     const overlaySig = (c) =>
-      JSON.stringify([{ ...c, exportedPath: 0, posted: 0, plan: 0, targets: 0, selected: 0, ttId: 0 }, p.style, (p.words || []).filter((w) => w.s < c.end + 1 && w.e > c.start - 1)]);
+      JSON.stringify([{ ...c, exportedPath: 0, posted: 0, plan: 0, targets: 0, selected: 0, ttId: 0 }, p.style, p.bannerZone || null, (p.words || []).filter((w) => w.s < c.end + 1 && w.e > c.start - 1)]);
     const prepare = async (id) => {
       const c = id && p.clips.find((x) => x.id === id);
       if (!c) return null;
@@ -1693,10 +1697,12 @@ async function exportClips(clips) {
       const res = await api.exportClip({ dir: p.dir, clip: c, index: p.clips.indexOf(c), frames, key: 'export:' + p.dir, style: p.style });
       const out = res.path;
       const cur = p.clips.find((x) => x.id === ids[curIdx]);
-      if (cur) cur.exportedPath = out;
+      if (cur) {
+        cur.exportedPath = out;
+        cur.bannerKey = campaignKey(); // с каким баннером кампании сделан файл
+      }
       lastPath = out;
-      const issues = [...(res.check?.issues || [])];
-      if (!R.handleText(p.style.handle)) issues.push(tr('не указан ник стримера (вкладка «Стиль» → «Подпись»)'));
+      const issues = [...(res.check?.issues || []), ...campaignIssues(c)];
       exportReport.rows.push({
         n: p.clips.indexOf(c) + 1,
         file: out.split('/').pop(),
@@ -1746,8 +1752,9 @@ $('#btn-export-one').onclick = () => curClip() && exportClips([curClip()]);
 $('#btn-ai').onclick = () => {
   const s = state.settings;
   $('#ai-count').value = s.clipCount;
-  $('#ai-min').value = s.minDuration;
-  $('#ai-max').value = s.maxDuration;
+  const cr = (state.campaign && state.campaign.checklist && state.campaign.checklist.clip) || {};
+  $('#ai-min').value = cr.minSec || s.minDuration;
+  $('#ai-max').value = Math.min(59, cr.maxSec || s.maxDuration);
   $('#ai-status').textContent = '';
   $('#ai-run').disabled = false;
   $('#ai-append').checked = state.project.clips.length > 0;
@@ -1965,7 +1972,7 @@ const HELP = {
   overlaypos: 'Потяните субтитры или заголовок мышью на превью — положение запомнится для этого клипа. Если субтитров сейчас не видно, на паузе показывается ближайшая фраза.',
   pacing: 'Паузы длиннее заданной и слова-паразиты вырезаются, получаются быстрые склейки. «Мягко» оставляет естественные паузы, «Сильно» — максимально плотный темп. Слова и паузы не теряются из исходника — это только монтаж.',
   keywords: 'ИИ отмечает в каждом клипе слова со смыслом: цифры, имена, эмоции. В субтитрах они выделяются цветом, а эмодзи всплывает, когда звучит слово.',
-  safe: 'Красные зоны — места, где TikTok, Reels и Shorts рисуют свои кнопки, описание и ник. Субтитры и заголовок туда лучше не ставить.',
+  safe: 'Красные зоны — места, где TikTok и Shorts рисуют свои кнопки, описание и ник. Субтитры и заголовок туда лучше не ставить.',
   provider: '«Подписка» — запросы идут через Claude Code в лимиты вашей подписки Claude Pro, бесплатно сверх неё. «API-ключ» — оплата за каждый запрос отдельно.',
   whisper: 'Whisper распознаёт речь прямо на вашем Mac, без интернета. Large v3 Turbo лучше всего понимает русский и украинский; меньшие модели быстрее, но ошибаются чаще.',
 };
@@ -2084,12 +2091,9 @@ api.onUpdate(({ version, notes, url, download }) => {
 });
 
 // ---------- помощник публикации ----------
-// Подпись по правилам: хук / описание / @ник / 3–5 хэштегов / текст кампании (src/shared/caption.js).
+// Подпись: хук / описание / 3–5 хэштегов / текст кампании (src/shared/caption.js). Стримера не подписываем.
 // Всегда собирается из того, что сейчас в клипе и в стиле проекта — без копий и кэшей.
-const captionOpts = () => {
-  const st = style();
-  return { nick: R.handleText(st.handle) || '', campaign: st.campaign || '' };
-};
+const captionOpts = () => ClipCaption.campaignOpts(style(), state.campaign);
 const publishText = (c, kind) => ClipCaption.build(c, captionOpts(), kind);
 // Что программа сама впишет на странице площадки
 function publishFill(c, pf) {
@@ -2102,7 +2106,7 @@ function publishTexts(c, pf) {
   if (pf === 'yt') return [{ label: tr('Заголовок'), text: publishText(c, 'title') }, { label: tr('Описание'), text: publishText(c, 'desc') }];
   return [{ label: tr('Подпись'), text: publishText(c, 'text') }];
 }
-// Подпись поменяли (хук, описание, хэштеги, ник, кампания), пока окно загрузки открыто:
+// Подпись поменяли (хук, описание, хэштеги, кампания), пока окно загрузки открыто:
 // окно получает новый текст и переписывает поле на странице целиком (старые хэштеги не остаются)
 const openedText = new Map(); // clipId → подпись, с которой окно открыто/обновлено последний раз
 let pushTextsTimer = null;
@@ -2146,20 +2150,23 @@ function parseTimes(str) {
   return [...new Set(out)].sort();
 }
 // Куда грузить клип: по умолчанию во все три площадки, но можно выключить любую.
-const PLATFORMS = ['tt', 'yt', 'ig'];
-const PF_SHORT = { tt: 'TT', yt: 'YT', ig: 'IG' };
-const targetsOf = (c) => ({ tt: true, yt: true, ig: true, ...(c.targets || {}) });
+const PLATFORMS = ['tt', 'yt'];
+const PF_SHORT = { tt: 'TT', yt: 'YT' };
+// только TikTok и YouTube Shorts (старые отметки Instagram в проектах просто не учитываются)
+const targetsOf = (c) => {
+  const t = c.targets || {};
+  return { tt: t.tt !== false, yt: t.yt !== false };
+};
 const isPosted = (c) => Boolean(c.posted && PLATFORMS.some((k) => c.posted[k] && targetsOf(c)[k]));
 
-// Предупреждения по окнам планирования площадок (TikTok — 30 дней, Reels — 29) — только для выбранных площадок
+// Предупреждения по окну планирования TikTok (30 дней) — только если клип грузится в TikTok
 function planWarn(iso, c) {
   const d = new Date(iso);
   const days = (d - Date.now()) / 86400000;
   if (days < 0.01) return tr('время уже прошло');
-  const t = c ? targetsOf(c) : { tt: true, ig: true };
+  const t = c ? targetsOf(c) : { tt: true };
   const notes = [];
   if (t.tt && days > 30) notes.push(tr('в TikTok загрузить не раньше {d}', { d: fmtPlan(localIso(new Date(d - 30 * 86400000))).split(' ')[0] }));
-  if (t.ig && days > 29) notes.push(tr('в Reels — не раньше {d}', { d: fmtPlan(localIso(new Date(d - 29 * 86400000))).split(' ')[0] }));
   return notes.join('; ');
 }
 
@@ -2351,6 +2358,8 @@ function autoProblem(c) {
   if (!(mins >= 20)) return tr('время уже прошло или до него меньше 20 минут');
   if (mins > 30 * 1440) return tr('TikTok планирует максимум на 30 дней вперёд');
   if (publishText(c, 'lines').join('\n').length > TT_MAX_CAPTION) return tr('подпись длиннее {n} символов', { n: TT_MAX_CAPTION });
+  const ci = campaignIssues(c, { forPost: true });
+  if (ci.length) return ci[0];
   return '';
 }
 function renderAutoRun() {
@@ -2425,6 +2434,9 @@ async function startAutoPlan() {
       lines +
       (skipped ? '\n\n' + tr('Пропущено: {k} (причины будут в списке)', { k: skipped }) : '') +
       '\n\n' +
+      (state.campaign && state.campaign.checklist && state.campaign.checklist.caption && state.campaign.checklist.caption.disclosure
+        ? tr('⚠ Правила кампании требуют пометку рекламы: программа пока не ставит её в TikTok сама — включите «Позначка про тип контенту» в TikTok Studio у этих роликов.') + '\n\n'
+        : '') +
       tr('Перед каждым нажатием «Запланировать» подпись и время сверяются с программой. Начать?')
   );
   if (!ok) return;
@@ -2562,7 +2574,7 @@ function fillPublish(c) {
   }
   const pr = profById(projProfile());
   if (pr) {
-    const acc = ['tt', 'yt', 'ig'].filter((pf) => t[pf]).map((pf) => `${PF_NAME[pf]}: ${accountText(pr, pf)}`).join(' · ');
+    const acc = ['tt', 'yt'].filter((pf) => t[pf]).map((pf) => `${PF_NAME[pf]}: ${accountText(pr, pf)}`).join(' · ');
     $('#pub-profile').innerHTML = `${tr('Профиль «{n}»', { n: esc(pr.name) })} — ${acc || '—'} <button class="ghost tiny" id="pub-accounts">${tr('аккаунты')}</button>`;
     $('#pub-accounts').onclick = () => $('#btn-profiles').click();
   }
@@ -2573,7 +2585,6 @@ function publishReady() {
     toast(tr('Сначала экспортируйте клип'), 'err');
     return null;
   }
-  if (!style().handle) toast(tr('Ник стримера не указан (Стиль → Подпись) — в подписи его не будет.'), 'err');
   return c;
 }
 for (const row of $$('#publish .pub-row')) {
@@ -2618,7 +2629,7 @@ for (const row of $$('#publish .pub-row')) {
   };
 }
 api.onPublish(({ platform, type, clipId }) => {
-  const name = { tt: 'TikTok', yt: 'YouTube Shorts', ig: 'Instagram Reels' }[platform];
+  const name = { tt: 'TikTok', yt: 'YouTube Shorts' }[platform];
   const c = state.project && state.project.clips.find((x) => x.id === clipId);
   if (type === 'attached') toast(tr('{p}: видео прикреплено.', { p: name }), 'ok');
   if (type === 'posted' && c) {
@@ -2630,10 +2641,301 @@ api.onPublish(({ platform, type, clipId }) => {
   }
 });
 
+// ---------- кампании ----------
+// Кампания = правила рекламодателя + баннер. Проект привязан к одной кампании: ИИ режет по её правилам,
+// баннер встаёт туда и тогда, где требуют правила, подпись получает обязательные тексты и хэштеги.
+let campList = { list: [], active: null };
+async function loadCampaigns() {
+  campList = await api.listCampaigns();
+  const sel = $('#home-camp');
+  sel.innerHTML = `<option value="">${esc(tr('— без кампании —'))}</option>` + campList.list.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
+  sel.value = campList.list.some((c) => c.id === campList.active) ? campList.active : '';
+  sel.onchange = () => api.setActiveCampaign(sel.value || null).then(() => (campList.active = sel.value || null));
+}
+const bannerMedia = { key: '', el: null, ready: false };
+async function loadProjectCampaign() {
+  const p = state.project;
+  if (!campList.list.length) campList = await api.listCampaigns().catch(() => campList);
+  state.campaign = p && p.campaign ? await api.getCampaign(p.campaign) : null;
+  if (p && p.campaign && !state.campaign) p.campaign = null; // кампанию удалили
+  applyCampaign();
+}
+// Применить кампанию: баннер на превью, зона баннера для субтитров, подписи в открытых окнах загрузки
+function applyCampaign() {
+  const p = state.project;
+  if (!p) return;
+  const c = state.campaign;
+  const b = c && c.banner;
+  const box = b && ClipLayout.bannerBox(bannerCfg(), b.w, b.h);
+  p.bannerZone = box ? { y0: box.y / ClipLayout.OUT_H, y1: (box.y + box.h) / ClipLayout.OUT_H } : null;
+  const key = b ? b.path + '|' + (c.updated || '') : '';
+  if (bannerMedia.key !== key) {
+    if (bannerMedia.el && bannerMedia.el.tagName === 'VIDEO') bannerMedia.el.pause();
+    bannerMedia.key = key;
+    bannerMedia.ready = false;
+    bannerMedia.el = null;
+    if (b) {
+      const el = b.kind === 'video' ? Object.assign(document.createElement('video'), { muted: true, loop: true, playsInline: true }) : new Image();
+      el.addEventListener(b.kind === 'video' ? 'loadeddata' : 'load', () => {
+        bannerMedia.ready = true;
+        kickFrame();
+      });
+      el.src = api.fileUrl(b.path) + '?v=' + encodeURIComponent(c.updated || '');
+      bannerMedia.el = el;
+    }
+  }
+  groupsCache.key = '';
+  changeVersion++;
+  kickFrame();
+  pushTextsSoon();
+  if (curClip()) fillPublish(curClip());
+  renderCampaignTab();
+}
+const bannerCfg = () => (state.campaign && state.campaign.checklist && state.campaign.checklist.banner) || { position: 'top', widthPct: 60, timing: 'whole' };
+function drawBanner(ctx, W, H, t, duration) {
+  const c = state.campaign;
+  if (!c || !c.banner || !bannerMedia.ready || !bannerMedia.el) return;
+  const cfg = bannerCfg();
+  const win = ClipLayout.bannerWindow(cfg, duration);
+  const el = bannerMedia.el;
+  if (!win || t < win[0] || t > win[1]) {
+    if (el.tagName === 'VIDEO' && !el.paused) el.pause();
+    return;
+  }
+  const box = ClipLayout.bannerBox(cfg, c.banner.w, c.banner.h);
+  if (el.tagName === 'VIDEO') {
+    const want = (t - win[0]) % (el.duration || 1);
+    if (video.paused) {
+      if (!el.paused) el.pause();
+      if (Math.abs(el.currentTime - want) > 0.1) el.currentTime = want;
+    } else if (el.paused) {
+      el.currentTime = want;
+      el.play().catch(() => {});
+    }
+  }
+  const kx = W / ClipLayout.OUT_W;
+  const ky = H / ClipLayout.OUT_H;
+  ctx.drawImage(el, box.x * kx, box.y * ky, box.w * kx, box.h * ky);
+}
+// Нарушения правил кампании для клипа (для отчёта экспорта и пакетной публикации)
+function campaignIssues(c, { forPost = false } = {}) {
+  const camp = state.campaign;
+  if (!camp) return [];
+  const out = [];
+  if (!camp.checklist) out.push(tr('правила кампании «{n}» ещё не разобраны', { n: camp.name }));
+  else if (!camp.approved) out.push(tr('правила кампании «{n}» не утверждены', { n: camp.name }));
+  if (!camp.banner) out.push(tr('у кампании нет баннера'));
+  const k = camp.checklist && camp.checklist.clip;
+  const len = getTimeline(c).duration;
+  if (k && k.minSec && len < k.minSec - 0.5) out.push(tr('клип короче, чем требует кампания ({a} с < {b} с)', { a: Math.round(len), b: k.minSec }));
+  if (k && k.maxSec && len > k.maxSec + 0.5) out.push(tr('клип длиннее, чем разрешает кампания ({a} с > {b} с)', { a: Math.round(len), b: k.maxSec }));
+  const pfs = (camp.checklist && camp.checklist.platforms) || [];
+  if (forPost && pfs.length && !pfs.some((x) => /tik\s*tok/i.test(x))) out.push(tr('кампания не разрешает TikTok'));
+  if (forPost && camp.banner && c.exportedPath && c.bannerKey !== campaignKey()) out.push(tr('клип экспортирован без текущего баннера кампании — экспортируйте заново'));
+  return out;
+}
+// отпечаток баннера и его настроек: если они поменялись после экспорта, файл клипа устарел
+const campaignKey = () => {
+  const c = state.campaign;
+  return c && c.banner ? JSON.stringify([c.id, c.banner.file, c.banner.w, c.banner.h, bannerCfg()]) : '';
+};
+
+// ---- вкладка «Кампания» ----
+const CP_POS = { top: 'вверху', center: 'по центру', bottom: 'внизу', 'top-left': 'вверху слева', 'top-right': 'вверху справа', 'bottom-left': 'внизу слева', 'bottom-right': 'внизу справа' };
+const CP_TIMING = { whole: 'весь клип', range: 'с … по … секунду', last: 'последние … секунд' };
+function renderCampaignTab() {
+  const p = state.project;
+  if (!p) return;
+  const c = state.campaign;
+  const sel = $('#cp-select');
+  sel.innerHTML = `<option value="">${esc(tr('— без кампании —'))}</option>` + campList.list.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('');
+  sel.value = c ? c.id : '';
+  $('#cp-body').classList.toggle('hidden', !c);
+  $('#cp-delete').classList.toggle('hidden', !c);
+  if (!c) return;
+  if (document.activeElement !== $('#cp-name')) $('#cp-name').value = c.name;
+  const r = c.rules;
+  $('#cp-rules-info').textContent = r && r.text
+    ? (r.name ? tr('Файл: {f}', { f: r.name }) + ' · ' : tr('Текст вставлен вручную') + ' · ') + tr('{n} символов', { n: r.text.length }) + (r.cut ? ' · ' + tr('слишком длинный — взято начало') : '')
+    : tr('Правил пока нет.');
+  if (document.activeElement !== $('#cp-rules-text')) $('#cp-rules-text').value = (r && r.text) || '';
+  const b = c.banner;
+  $('#cp-banner-info').innerHTML = b
+    ? `${b.kind === 'video' ? `<video src="${esc(api.fileUrl(b.path))}" muted loop autoplay playsinline></video>` : `<img src="${esc(api.fileUrl(b.path))}?v=${esc(String(c.updated || ''))}" alt="">`}<span class="small muted">${esc(b.name)} · ${b.w}×${b.h}${b.duration ? ' · ' + Math.round(b.duration) + ' ' + tr('с') : ''}</span>`
+    : `<span class="small muted">${esc(tr('Баннер не выбран.'))}</span>`;
+  $('#cp-banner-file').textContent = b ? tr('Заменить баннер…') : tr('Выбрать баннер…');
+  renderChecklist();
+}
+const getK = (o, path) => path.split('.').reduce((a, k) => (a == null ? a : a[k]), o);
+function setK(o, path, v) {
+  const ks = path.split('.');
+  let cur = o;
+  for (const k of ks.slice(0, -1)) cur = cur[k] = { ...(cur[k] || {}) };
+  cur[ks[ks.length - 1]] = v;
+}
+function renderChecklist() {
+  const c = state.campaign;
+  const k = c.checklist;
+  $('#cp-approve-row').classList.toggle('hidden', !k);
+  if (!k) {
+    $('#cp-check').innerHTML = `<p class="small muted">${esc(tr('Загрузите правила и нажмите «Разобрать правила ИИ» — программа выпишет, что требует кампания: длину клипов, где и когда показывать баннер, что писать в описании. Всё можно поправить руками.'))}</p>`;
+    return;
+  }
+  const num = (key, label, attrs = '') => `<label class="field small">${esc(tr(label))} <input type="number" data-k="${key}" data-t="num" ${attrs} value="${getK(k, key) ?? ''}"></label>`;
+  const lines = (key, label) => `<label class="field small">${esc(tr(label))} <textarea rows="2" data-k="${key}" data-t="lines">${esc((getK(k, key) || []).join('\n'))}</textarea></label>`;
+  const opts = (map, v) => Object.entries(map).map(([val, l]) => `<option value="${val}" ${val === v ? 'selected' : ''}>${esc(tr(l))}</option>`).join('');
+  const bn = k.banner || {};
+  $('#cp-check').innerHTML = `
+    ${k.summary ? `<p class="small cp-sum">${esc(k.summary)}</p>` : ''}
+    <div class="cp-sec"><b>${esc(tr('Клипы'))}</b>
+      <div class="row gap">${num('clip.minSec', 'Длина от, с', 'min="1" max="600"')}${num('clip.maxSec', 'до, с', 'min="1" max="600"')}</div>
+      ${lines('clip.look', 'Что нарезать (по строке)')}${lines('clip.forbidden', 'Что запрещено (по строке)')}</div>
+    <div class="cp-sec"><b>${esc(tr('Баннер'))}</b>
+      <div class="row gap"><label class="field small">${esc(tr('Где'))} <select data-k="banner.position" data-t="str">${opts(CP_POS, bn.position || 'top')}</select></label>
+      ${num('banner.widthPct', 'Ширина, % кадра', 'min="10" max="100"')}${num('banner.yPct', 'Высота центра, % (необяз.)', 'min="0" max="100"')}</div>
+      <div class="row gap"><label class="field small">${esc(tr('Когда'))} <select data-k="banner.timing" data-t="str">${opts(CP_TIMING, bn.timing || 'whole')}</select></label>
+      ${bn.timing === 'range' ? num('banner.from', 'с, с', 'min="0"') + num('banner.to', 'по, с', 'min="0"') : ''}${bn.timing === 'last' ? num('banner.lastSec', 'последние, с', 'min="1"') : ''}
+      ${num('banner.minSeconds', 'Минимум на экране, с', 'min="0"')}</div>
+      ${lines('banner.notes', 'Другие требования к баннеру')}</div>
+    <div class="cp-sec"><b>${esc(tr('Описание поста'))}</b>
+      ${lines('caption.mustInclude', 'Обязательно в описании (текст, ссылки, промокоды — по строке)')}
+      <label class="field small">${esc(tr('Обязательные хэштеги'))} <input type="text" data-k="caption.hashtags" data-t="tags" value="${esc((getK(k, 'caption.hashtags') || []).map((h) => '#' + h).join(' '))}"></label>
+      <label class="chk small"><input type="checkbox" data-k="caption.disclosure" data-t="bool" ${getK(k, 'caption.disclosure') ? 'checked' : ''}> ${esc(tr('Нужна пометка «реклама» на площадке'))}</label>
+      ${lines('caption.notes', 'Другие требования к описанию')}</div>
+    <div class="cp-sec"><b>${esc(tr('Оплата'))}</b>
+      <div class="row gap">${num('payout.perThousand', 'За 1000 просмотров', 'min="0" step="0.01"')}<label class="field small">${esc(tr('Валюта'))} <input type="text" data-k="payout.currency" data-t="str" value="${esc(getK(k, 'payout.currency') || '')}"></label>${num('payout.minViews', 'Мин. просмотров', 'min="0"')}</div>
+      ${k.payout && k.payout.notes ? `<p class="small muted">${esc(k.payout.notes)}</p>` : ''}</div>
+    ${lines('other', 'Другие правила')}
+    ${(k.platforms || []).length ? `<p class="small muted">${esc(tr('Площадки: {p}', { p: k.platforms.join(', ') }))}</p>` : ''}
+    ${(k.quotes || []).length ? `<details class="small"><summary>${esc(tr('Откуда это в правилах ({n})', { n: k.quotes.length }))}</summary>${k.quotes.map((q) => `<p><b>${esc(q.rule)}:</b> «${esc(q.quote)}»</p>`).join('')}</details>` : ''}`;
+  for (const el of $$('#cp-check [data-k]')) {
+    el.onchange = () => {
+      const next = JSON.parse(JSON.stringify(state.campaign.checklist));
+      const t = el.dataset.t;
+      let v;
+      if (t === 'num') v = el.value === '' ? null : Number(el.value);
+      else if (t === 'lines') v = el.value.split('\n').map((x) => x.trim()).filter(Boolean);
+      else if (t === 'tags') v = ClipCaption.cleanTags(el.value);
+      else if (t === 'bool') v = el.checked;
+      else v = el.value || null;
+      setK(next, el.dataset.k, v);
+      saveChecklist(next, el.dataset.k === 'banner.timing');
+    };
+  }
+  $('#cp-approved').innerHTML = c.approved
+    ? `<span class="ok-text">${esc(tr('✓ Правила утверждены — по ним режутся и проверяются клипы'))}</span>`
+    : `<span class="warn">${esc(tr('Не утверждены: проверьте пункты выше и нажмите «Утвердить»'))}</span>`;
+  $('#cp-approve').classList.toggle('hidden', Boolean(c.approved));
+}
+let cpSaveTimer = null;
+function saveChecklist(next, rerender) {
+  state.campaign = { ...state.campaign, checklist: next };
+  applyCampaign();
+  if (!rerender) renderChecklist();
+  clearTimeout(cpSaveTimer);
+  const id = state.campaign.id;
+  cpSaveTimer = setTimeout(() => {
+    api.updateCampaign(id, { checklist: next }).then((c) => {
+      if (state.campaign && state.campaign.id === id) state.campaign = { ...state.campaign, updated: c.updated };
+    }).catch((e) => toast(e.message, 'err'));
+  }, 400);
+}
+async function setProjectCampaign(id) {
+  const p = state.project;
+  p.campaign = id || null;
+  await api.saveProject(p.dir, { campaign: p.campaign });
+  await loadProjectCampaign();
+}
+$('#cp-select').onchange = () => setProjectCampaign($('#cp-select').value).catch((e) => toast(e.message, 'err'));
+$('#cp-new').onclick = async () => {
+  const c = await api.createCampaign(tr('Новая кампания'));
+  campList = await api.listCampaigns();
+  await setProjectCampaign(c.id);
+  // новые видео тоже пойдут в эту кампанию
+  await api.setActiveCampaign(c.id);
+  campList.active = c.id;
+  $('#cp-name').focus();
+  $('#cp-name').select();
+};
+$('#cp-delete').onclick = async () => {
+  const c = state.campaign;
+  if (!c || !(await api.deleteCampaign(c.id))) return;
+  campList = await api.listCampaigns();
+  await setProjectCampaign(null);
+};
+$('#cp-name').onchange = async () => {
+  const c = state.campaign;
+  if (!c) return;
+  state.campaign = await api.updateCampaign(c.id, { name: $('#cp-name').value });
+  campList = await api.listCampaigns();
+  renderCampaignTab();
+};
+$('#cp-rules-file').onclick = async () => {
+  try {
+    const c = await api.pickCampaignRules(state.campaign.id);
+    if (c) {
+      state.campaign = c;
+      applyCampaign();
+      toast(tr('Правила загружены. Теперь нажмите «Разобрать правила ИИ».'), 'ok');
+    }
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+};
+let cpRulesTimer = null;
+$('#cp-rules-text').oninput = () => {
+  clearTimeout(cpRulesTimer);
+  const id = state.campaign.id;
+  cpRulesTimer = setTimeout(async () => {
+    state.campaign = await api.updateCampaign(id, { rulesText: $('#cp-rules-text').value });
+    renderCampaignTab();
+  }, 800);
+};
+$('#cp-banner-file').onclick = async () => {
+  try {
+    const c = await api.pickCampaignBanner(state.campaign.id);
+    if (c) {
+      state.campaign = c;
+      applyCampaign();
+    }
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+};
+$('#cp-parse').onclick = async () => {
+  const c = state.campaign;
+  clearTimeout(cpRulesTimer);
+  if ($('#cp-rules-text').value.trim() && $('#cp-rules-text').value !== ((c.rules && c.rules.text) || '')) {
+    state.campaign = await api.updateCampaign(c.id, { rulesText: $('#cp-rules-text').value });
+  }
+  if (c.checklist && !confirm(tr('Разобрать правила заново? Ваши правки в пунктах ниже заменятся.'))) return;
+  $('#cp-parse').disabled = true;
+  $('#cp-parse-status').textContent = tr('ИИ читает правила… обычно 20–60 секунд.');
+  try {
+    state.campaign = await api.parseCampaign(c.id);
+    applyCampaign();
+    $('#cp-parse-status').textContent = tr('Готово. Проверьте пункты и нажмите «Утвердить правила».');
+  } catch (e) {
+    $('#cp-parse-status').textContent = e.message;
+  }
+  $('#cp-parse').disabled = false;
+};
+$('#cp-approve').onclick = async () => {
+  clearTimeout(cpSaveTimer);
+  const c = state.campaign;
+  state.campaign = await api.updateCampaign(c.id, { checklist: c.checklist, approved: true });
+  applyCampaign();
+  toast(tr('Правила утверждены. Новые клипы режутся по ним, баннер вставляется при экспорте.'), 'ok');
+};
+$('#cp-recut').onclick = () => {
+  if (state.campaign && !state.campaign.approved) toast(tr('Правила кампании ещё не утверждены — ИИ возьмёт их как есть.'), 'err');
+  $('#btn-ai').click();
+};
+
 // ---------- профили ----------
 // У каждого профиля свои проекты и свой вход в площадки. Клип грузится в аккаунт профиля своего проекта.
 let profInfo = null;
-const PF_NAME = { tt: 'TikTok', yt: 'YouTube', ig: 'Instagram' };
+const PF_NAME = { tt: 'TikTok', yt: 'YouTube' };
 const profById = (id) => (profInfo && profInfo.list.find((p) => p.id === id)) || (profInfo && profInfo.list[0]) || null;
 const curProfile = () => profInfo && profById(profInfo.active);
 const projProfile = () => (state.project && state.project.profile) || 'p1';
@@ -2673,7 +2975,7 @@ function renderProfiles() {
       (pr) => `<div class="prof-card ${pr.id === profInfo.active ? 'cur' : ''}" data-id="${pr.id}">
       <div class="row gap prof-head"><input class="prof-name" type="text" maxlength="40" value="${esc(pr.name)}" />
         ${pr.id === profInfo.active ? `<span class="badge ready">${tr('текущий')}</span>` : `<button class="ghost tiny" data-use>${tr('Перейти')}</button>`}</div>
-      ${['tt', 'yt', 'ig']
+      ${['tt', 'yt']
         .map(
           (pf) => `<div class="prof-acc" data-pf="${pf}"><b>${PF_NAME[pf]}</b><span class="small">${accountText(pr, pf)}</span>
           <span class="row gap"><button class="${pr.login[pf] ? 'ghost' : 'primary'} tiny" data-login>${pr.login[pf] ? tr('Сменить аккаунт') : tr('Войти')}</button>

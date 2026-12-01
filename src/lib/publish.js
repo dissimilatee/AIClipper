@@ -1,4 +1,4 @@
-// Загрузка клипа в TikTok / YouTube Shorts / Instagram Reels из окна приложения.
+// Загрузка клипа в TikTok / YouTube Shorts из окна приложения.
 // Официальные API для личного использования не подходят: без аудита TikTok публикует только «для себя»,
 // а YouTube блокирует такие видео как частные. Поэтому открываем обычную страницу загрузки
 // в окне приложения (вход сохраняется), сами прикрепляем файл к полю загрузки, а над страницей
@@ -14,8 +14,6 @@ const ClipCaption = require('../shared/caption');
 const PAGES = {
   tt: { url: 'https://www.tiktok.com/tiktokstudio/upload', name: 'TikTok', maxDays: 30, minMin: 15 },
   yt: { url: 'https://www.youtube.com/upload', name: 'YouTube Shorts', maxDays: 365, minMin: 5 },
-  // Reels по расписанию с компьютера — через Meta Business Suite (Instagram связан со страницей Facebook)
-  ig: { url: 'https://www.instagram.com/', planUrl: 'https://business.facebook.com/latest/', name: 'Instagram Reels', maxDays: 29, minMin: 20 },
 };
 // проверка из исходников: страница-макет вместо настоящего TikTok
 if (process.env.AICLIPPER_TT_URL && !require('electron').app.isPackaged) PAGES.tt.url = process.env.AICLIPPER_TT_URL;
@@ -87,7 +85,6 @@ const SEL = {
   tt: '.public-DraftEditor-content',
   ytTitle: '#title-textarea #textbox',
   ytDesc: '#description-textarea #textbox',
-  ig: '[role=dialog] [contenteditable=true]',
 };
 const readText = (wc, sel) => wc.executeJavaScript(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); return e ? e.innerText : null; })()`);
 
@@ -113,8 +110,7 @@ async function fillCaption(platform, wc, fill) {
     const t2 = t1 && fill.desc ? await tries(SEL.ytDesc, fill.desc.split('\n')) : false;
     return { ok: t1 && t2, note: t1 && t2 ? tr('название и описание вставлены и проверены ✓') : tr('⚠ название/описание не совпали с программой — вставьте их кнопками слева') };
   }
-  const ok = fill.text ? await tries(SEL.ig, [fill.text.replace(/\n+/g, ' ')]) : false;
-  return { ok, note: ok ? tr('подпись вставлена и проверена ✓') : tr('подпись вставьте сами (⌘V)') };
+  return { ok: false, note: '' };
 }
 
 // Что дописать на странице после того, как видео прикреплено. fill: { lines } | { title, desc } | { text }.
@@ -149,15 +145,6 @@ async function autofill(platform, wc, fill, planIso) {
     notes.push(r.note);
     okAll = r.ok;
     if (planIso) notes.push(tr('на шаге «Доступ» выберите «Запланировать» и время с панели'));
-  } else if (platform === 'ig') {
-    let found = false;
-    for (let t = 0; t < 120 && !found; t++) {
-      found = await wc.executeJavaScript(`!!document.querySelector('${SEL.ig}')`);
-      if (!found) await sleep(1000);
-    }
-    const r = found ? await fillCaption('ig', wc, fill) : { ok: false, note: tr('подпись вставьте сами (⌘V)') };
-    notes.push(r.note);
-    okAll = r.ok;
   }
   if (wc.debugger.isAttached()) wc.debugger.detach();
   const tail = platform === 'tt' ? (planIso ? tr('проверьте и нажмите «Запланировать»') : tr('проверьте и нажмите «Опубликовать»')) : '';
@@ -302,13 +289,11 @@ function hintFor(platform, planned) {
     return {
       tt: tr('Вставьте подпись в поле описания и нажмите «Опубликовать».'),
       yt: tr('Вставьте заголовок, затем описание; на шаге доступа выберите «Открытый доступ».'),
-      ig: tr('Нажмите «Создать», выберите видео (прикрепится само), вставьте подпись и опубликуйте.'),
     }[platform];
   }
   return {
     tt: tr('В форме загрузки выберите «Запланировать» и поставьте эту дату и время (нужен аккаунт автора или бизнес-аккаунт).'),
     yt: tr('Заголовок и описание — кнопками слева; на последнем шаге («Доступ») выберите «Запланировать» и поставьте эту дату и время.'),
-    ig: tr('Meta Business Suite: «Создать Reels» → видео прикрепится само → подпись → «Запланировать». Instagram должен быть связан со страницей Facebook.'),
   }[platform];
 }
 
@@ -376,7 +361,7 @@ function open(platform, file, opts = {}, onEvent = () => {}) {
   bar.webContents.loadFile(path.join(__dirname, '..', 'publish-bar', 'bar.html'));
 
   // страница загрузки — одностраничное приложение: поле для файла появляется не сразу
-  // (а в Instagram — только после нажатия «Создать»), поэтому проверяем его периодически
+  // — поэтому проверяем его периодически
   let done = false;
   let busy = false;
   let scheduling = null;
@@ -511,13 +496,13 @@ function open(platform, file, opts = {}, onEvent = () => {}) {
     for (const v of [bar, site]) if (!v.webContents.isDestroyed()) v.webContents.close();
     onEvent('closed', autoResult);
   });
-  wc.loadURL(opts.plan && page.planUrl ? page.planUrl : page.url);
+  wc.loadURL(page.url);
   return true;
 }
 
-function openInBrowser(platform, planned = false) {
+function openInBrowser(platform) {
   const page = PAGES[platform];
-  if (page) shell.openExternal(planned && page.planUrl ? page.planUrl : page.url);
+  if (page) shell.openExternal(page.url);
 }
 
 // Клип поменяли в программе, пока окно загрузки открыто: обновляем панель и (в TikTok) время в форме.

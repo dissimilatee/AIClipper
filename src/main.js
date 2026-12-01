@@ -11,6 +11,7 @@ const ai = require('./lib/ai');
 const exporter = require('./lib/exporter');
 const faces = require('./lib/faces');
 const publish = require('./lib/publish');
+const campaigns = require('./lib/campaigns');
 const profiles = require('./lib/profiles');
 const stats = require('./lib/stats');
 const { bins, cancel, run, findBin } = require('./lib/tools');
@@ -146,7 +147,7 @@ handle('ai:clipAction', async (dir, clip, action) => {
   const s = settings.load();
   const p = projects.load(dir);
   const words = projects.loadWords(p);
-  return ai.clipAction({ project: p, words, clip, action, settings: s, key: 'ai:' + dir });
+  return ai.clipAction({ project: p, words, clip, action, settings: s, key: 'ai:' + dir, campaign: campaigns.forProject(p) });
 });
 
 // Лица для отрезка (по требованию из редактора, когда клип сдвинули или добавили).
@@ -190,7 +191,8 @@ handle('projects:list', () => {
 handle('project:create', (source) => {
   const s = settings.load();
   if (!projects.isUrl(source) && !fs.existsSync(source)) throw new Error(tr('Файл не найден: {path}', { path: source }));
-  return projects.create({ source, outputDir: s.outputDir, profile: profiles.active(s).id });
+  const camp = s.activeCampaign && campaigns.get(s.activeCampaign) ? s.activeCampaign : null;
+  return projects.create({ source, outputDir: s.outputDir, profile: profiles.active(s).id, campaign: camp });
 });
 
 // ---------- фоновая обработка ----------
@@ -273,7 +275,14 @@ handle('app:info', () => {
 
 handle('project:cancel', (dir) => cancel(dir));
 
-handle('project:load', (dir) => withWords(projects.load(dir)));
+handle('project:load', (dir) => {
+  const p = projects.load(dir);
+  // «подписи.md» старых экспортов приводим к текущим правилам (например, без ника стримера)
+  try {
+    exporter.syncCaptions(p);
+  } catch {}
+  return withWords(p);
+});
 
 handle('project:save', (dir, patch) => {
   const p = projects.load(dir);
@@ -281,6 +290,7 @@ handle('project:save', (dir, patch) => {
   if (patch.style) p.style = patch.style;
   if (patch.name) p.name = patch.name;
   if (patch.profile) p.profile = profiles.valid(patch.profile);
+  if ('campaign' in patch) p.campaign = patch.campaign && campaigns.get(patch.campaign) ? patch.campaign : null;
   projects.save(p);
   if (patch.words) projects.saveWords(p, patch.words);
   // «подписи.md» рядом с клипами — всегда как в программе (хэштег стёрли — исчез и там)
@@ -307,7 +317,7 @@ handle('ai:findClips', async (dir, opts) => {
   const p = projects.load(dir);
   const words = projects.loadWords(p);
   if (!words) throw new Error(tr('Нет транскрипта'));
-  p.clips = await ai.findClips({ project: p, words, settings: s, key: 'ai:' + dir, peaks: projects.loadPeaks(p), ...opts });
+  p.clips = await ai.findClips({ project: p, words, settings: s, key: 'ai:' + dir, peaks: projects.loadPeaks(p), campaign: campaigns.forProject(p), ...opts });
   projects.save(p);
   await projects.frameClips(p, () => {}, 'ai:' + dir);
   return p.clips;
@@ -316,9 +326,14 @@ handle('ai:findClips', async (dir, opts) => {
 handle('export:clip', async ({ dir, clip, index, frames, key, style }) => {
   const s = settings.load();
   const p = projects.load(dir);
-  if (style) p.style = style; // свежий стиль из редактора (ник, текст кампании)
+  const camp = campaigns.forProject(p);
+  const banner =
+    camp && camp.banner && camp.banner.path
+      ? { ...camp.banner, cfg: (camp.checklist && camp.checklist.banner) || { position: 'top', widthPct: 60, timing: 'whole' } }
+      : null;
+  if (style) p.style = style; // свежий стиль из редактора (текст кампании)
   const words = projects.loadWords(p) || [];
-  return exporter.exportClip({ project: p, clip, index, frames, settings: s, key, words, peaks: projects.loadPeaks(p) }, (pct) =>
+  return exporter.exportClip({ project: p, clip, index, frames, settings: s, key, words, peaks: projects.loadPeaks(p), banner }, (pct) =>
     send('export:progress', { key, clipId: clip.id, pct })
   );
 });
@@ -392,6 +407,49 @@ handle('profiles:logout', async (id, pf) => {
   await profiles.logout(id, pf);
   return profilesInfo();
 });
+// ---------- кампании ----------
+handle('campaigns:list', () => ({ list: campaigns.list(), active: settings.load().activeCampaign || null }));
+handle('campaigns:get', (id) => campaigns.get(id));
+handle('campaigns:create', (name) => campaigns.create(name));
+handle('campaigns:update', (id, patch) => campaigns.update(id, patch));
+handle('campaigns:setActive', (id) => {
+  settings.save({ activeCampaign: id && campaigns.get(id) ? id : null });
+  return true;
+});
+handle('campaigns:delete', async (id) => {
+  const c = campaigns.get(id);
+  if (!c) return false;
+  const r = await dialog.showMessageBox(win, {
+    type: 'warning',
+    buttons: [tr('Удалить'), tr('Отмена')],
+    defaultId: 1,
+    cancelId: 1,
+    message: tr('Удалить кампанию «{n}»?', { n: c.name }),
+    detail: tr('Удалятся её правила и баннер в программе. Проекты и готовые клипы останутся.'),
+  });
+  if (r.response !== 0) return false;
+  campaigns.remove(id);
+  if (settings.load().activeCampaign === id) settings.save({ activeCampaign: null });
+  return true;
+});
+handle('campaigns:pickRules', async (id) => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: tr('Правила кампании'), extensions: campaigns.RULE_EXT }] });
+  return r.canceled ? null : campaigns.setRulesFile(id, r.filePaths[0]);
+});
+handle('campaigns:pickBanner', async (id) => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: tr('Баннер'), extensions: [...campaigns.IMAGE_EXT, ...campaigns.VIDEO_EXT] }] });
+  return r.canceled ? null : campaigns.setBannerFile(id, r.filePaths[0]);
+});
+handle('campaigns:setRulesFile', (id, file) => campaigns.setRulesFile(id, file));
+handle('campaigns:setBannerFile', (id, file) => campaigns.setBannerFile(id, file));
+// ИИ разбирает правила в чек-лист; утверждает его человек
+handle('campaigns:parse', async (id) => {
+  const c = campaigns.get(id);
+  if (!c) throw new Error(tr('Кампания не найдена'));
+  const checklist = await ai.parseCampaign({ campaign: c, settings: settings.load(), key: 'campaign:' + id });
+  return campaigns.update(id, { checklist, approved: false });
+});
+
 handle('stats:get', (id) => stats.load(id));
 handle('stats:refresh', async (id, pf) => {
   try {
