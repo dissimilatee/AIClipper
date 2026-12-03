@@ -740,10 +740,13 @@ function openEditor(p) {
   else if (state.settings && !state.settings.tourDone) setTimeout(startTour, 700);
 }
 
+// Хук из пика в превью: сначала играет кусок хука, потом клип с начала — как в готовом файле.
+const hookPlay = { active: false, clipId: null };
+
 // Монтаж клипа (какие куски остаются после вырезания пауз) — кэшируется по параметрам клипа.
 let tlCache = { key: '', tl: null };
 function getTimeline(clip) {
-  const key = `${clip.id}|${clip.start}|${clip.end}|${clip.cutPauses}|${clip.cutLevel}|${clip.cutFillers}|${JSON.stringify(clip.wordCuts || {})}|${state.wordsVersion || 0}`;
+  const key = `${clip.id}|${clip.start}|${clip.end}|${clip.cutPauses}|${clip.cutLevel}|${clip.cutFillers}|${JSON.stringify(clip.wordCuts || {})}|${JSON.stringify(clip.hook || null)}|${state.wordsVersion || 0}`;
   if (tlCache.key !== key) tlCache = { key, tl: ClipCuts.timeline(clip, state.project.words) };
   return tlCache.tl;
 }
@@ -898,6 +901,7 @@ function selectClip(id) {
 }
 
 function seek(t) {
+  hookPlay.active = false; // перемотка вручную — хук больше не играет
   if (Number.isFinite(t)) video.currentTime = Math.max(0, Math.min(t, state.project.duration || t));
 }
 
@@ -910,9 +914,12 @@ function fillClipForm() {
   $('#f-end').value = c.end.toFixed(2);
   const tl = getTimeline(c);
   const raw = c.end - c.start;
-  $('#f-duration').textContent = c.cutPauses && tl.duration < raw - 0.05
-    ? tr('Длительность: {a} с → после вырезания пауз {b} с', { a: raw.toFixed(1), b: tl.duration.toFixed(1) })
-    : tr('Длительность: {a} с', { a: raw.toFixed(1) });
+  const body = tl.duration - tl.hookDuration;
+  $('#f-duration').textContent = (c.cutPauses && body < raw - 0.05
+    ? tr('Длительность: {a} с → после вырезания пауз {b} с', { a: raw.toFixed(1), b: body.toFixed(1) })
+    : tr('Длительность: {a} с', { a: raw.toFixed(1) })) +
+    (tl.hookDuration ? ' ' + tr('+ хук {h} с = {d} с', { h: tl.hookDuration.toFixed(1), d: tl.duration.toFixed(1) }) : '');
+  fillHookForm(c, tl);
   $('#f-cut').checked = Boolean(c.cutPauses);
   $('#f-fillers').checked = c.cutFillers !== false;
   $$('#f-cutlevel button').forEach((b) => b.classList.toggle('on', b.dataset.v === (c.cutLevel || 'normal')));
@@ -964,7 +971,7 @@ function updateClip(patch, { list = false, form = false } = {}) {
   const c = curClip();
   if (!c) return;
   Object.assign(c, patch);
-  if (['start', 'end', 'title', 'mode', 'cropX', 'cropY', 'zoom', 'showTitle', 'stream', 'splitSwap', 'capY', 'titleY', 'filler', 'fillerShare'].some((k) => k in patch)) {
+  if (['start', 'end', 'title', 'mode', 'cropX', 'cropY', 'zoom', 'showTitle', 'stream', 'splitSwap', 'capY', 'titleY', 'filler', 'fillerShare', 'hook'].some((k) => k in patch)) {
     c.exportedPath = null; // клип изменён — старый экспорт уже не соответствует
   }
   if (list) renderClipList();
@@ -1248,6 +1255,60 @@ $('#f-caption').oninput = (e) => {
 $('#f-cut').onchange = (e) => { updateClip({ cutPauses: e.target.checked }, { form: true, list: true }); renderTranscript(); };
 $('#f-fillers').onchange = (e) => { updateClip({ cutFillers: e.target.checked }, { form: true, list: true }); renderTranscript(); };
 $$('#f-cutlevel button').forEach((b) => (b.onclick = () => { updateClip({ cutLevel: b.dataset.v }, { form: true, list: true }); renderTranscript(); }));
+// ---- хук из пика ----
+function fillHookForm(c, tl) {
+  const h = c.hook;
+  $('#f-hook').checked = Boolean(h && h.on);
+  $('#f-hook-opts').classList.toggle('hidden', !(h && h.on));
+  const info = $('#f-hook-info');
+  if (!h || !h.on) return (info.textContent = '');
+  if (!tl.hookSegs.length) return (info.textContent = tr('Хук вне клипа — нажмите «Подобрать заново».'));
+  const said = (state.project.words || [])
+    .filter((w) => w.s >= h.start - 0.05 && w.e <= h.end + 0.05)
+    .map((w) => w.t)
+    .join(' ');
+  info.textContent = tr('Хук {a}–{b} ({d} с): «{t}». Оранжевая полоса на таймлайне.', {
+    a: fmtTime(h.start - c.start), b: fmtTime(h.end - c.start), d: tl.hookDuration.toFixed(1), t: said || '…',
+  });
+}
+function pickHook(c) {
+  const p = state.project;
+  const h = ClipCuts.suggestHook(c, p.words || [], p.peaks);
+  if (!h) {
+    toast(tr('Не нашёл момента ярче начала — клип уже начинается с пика.'));
+    return null;
+  }
+  return { on: true, ...h };
+}
+$('#f-hook').onchange = (e) => {
+  const c = curClip();
+  if (!c) return;
+  if (!e.target.checked) return updateClip({ hook: c.hook ? { ...c.hook, on: false } : null }, { form: true, list: true });
+  // уже подобранный хук внутри клипа — просто включаем, иначе подбираем
+  const old = c.hook && ClipCuts.hookRange({ ...c, hook: { ...c.hook, on: true } }) ? { ...c.hook, on: true } : pickHook(c);
+  if (!old) return (e.target.checked = false);
+  updateClip({ hook: old }, { form: true, list: true });
+};
+$('#f-hook-auto').onclick = () => {
+  const c = curClip();
+  const h = c && pickHook(c);
+  if (h) updateClip({ hook: h }, { form: true, list: true });
+};
+// хук с позиции плейхеда: от ближайшего начала слова, той же длины (по границе слова)
+$('#f-hook-here').onclick = () => {
+  const c = curClip();
+  if (!c || !c.hook) return;
+  const words = state.project.words || [];
+  const len = Math.max(ClipCuts.HOOK.min, Math.min(ClipCuts.HOOK.max, (c.hook.end || 0) - (c.hook.start || 0) || ClipCuts.HOOK.target));
+  let a = video.currentTime;
+  if (a < c.start || a >= c.end - ClipCuts.HOOK.min) return toast(tr('Поставьте плейхед внутрь клипа, где должен начаться хук.'));
+  const w0 = words.find((w) => w.e > a && w.s < c.end);
+  if (w0 && w0.s - a < 1) a = Math.max(c.start, w0.s - 0.08);
+  let b = Math.min(c.end, a + len);
+  const w1 = words.filter((w) => w.e <= b + 0.4 && w.s >= a).pop();
+  if (w1 && w1.e - a >= ClipCuts.HOOK.min) b = Math.min(c.end, w1.e + 0.15);
+  updateClip({ hook: { on: true, start: +a.toFixed(3), end: +b.toFixed(3) } }, { form: true, list: true });
+};
 // Хэштеги: в клип сразу идёт очищенный список — что стёрли в поле, того нет и в подписи
 function tagsNote(c) {
   const all = ClipCaption.cleanTags(c.hashtags || []);
@@ -1430,7 +1491,7 @@ function renderSubs() {
   const groups = getGroups(c);
   el.innerHTML = groups.length
     ? groups
-        .map((g, gi) => `<div class="sub-row" data-g="${gi}"><span class="sub-t">${fmtTime(g.start)}</span><input type="text" value="${esc(g.words.map((w) => w.t).join(' '))}" data-orig="${esc(g.words.map((w) => w.t).join(' '))}"></div>`)
+        .map((g, gi) => (g.words[0].h ? '' : `<div class="sub-row" data-g="${gi}"><span class="sub-t">${fmtTime(g.start)}</span><input type="text" value="${esc(g.words.map((w) => w.t).join(' '))}" data-orig="${esc(g.words.map((w) => w.t).join(' '))}"></div>`))
         .join('')
     : `<span class="muted small">${esc(tr('В этом отрезке нет речи'))}</span>`;
   for (const row of $$('.sub-row', el)) {
@@ -1672,9 +1733,28 @@ function togglePlay() {
   const c = curClip();
   if (!c) return;
   if (video.paused) {
-    if (video.currentTime < c.start - 0.05 || video.currentTime >= c.end - 0.05) seek(c.start);
+    const tl = getTimeline(c);
+    const atStart = video.currentTime < c.start - 0.05 || video.currentTime >= c.end - 0.05 || video.currentTime <= tl.bodySegs[0][0] + 0.05;
+    if (hookPlay.active && hookPlay.clipId === c.id) {
+      // продолжаем хук с того места, где поставили на паузу
+    } else if (atStart) playFromStart(c, tl);
     video.play().catch(() => {});
   } else video.pause();
+}
+function playFromStart(c, tl) {
+  if (tl.hookSegs.length) {
+    video.currentTime = tl.hookSegs[0][0];
+    hookPlay.active = true;
+    hookPlay.clipId = c.id;
+  } else seek(c.start);
+}
+// время в готовом клипе для текущего кадра превью
+function outTime(c, tl) {
+  if (hookPlay.active && hookPlay.clipId === c.id) {
+    const h = tl.hookToOut(video.currentTime);
+    if (h != null) return h;
+  }
+  return tl.toOut(video.currentTime, true);
 }
 video.addEventListener('play', () => ($('#btn-play').textContent = '❚❚'));
 video.addEventListener('pause', () => ($('#btn-play').textContent = '▶︎'));
@@ -1725,11 +1805,16 @@ function drawTimelineCanvas(c, from, to) {
   if (c.cutPauses) {
     x.fillStyle = 'rgba(0,0,0,0.55)';
     let prev = c.start;
-    for (const [a, b] of tl.segs) {
+    for (const [a, b] of tl.bodySegs) {
       if (a > prev) x.fillRect(X(prev), 0, X(a) - X(prev), H);
       prev = b;
     }
     if (c.end > prev) x.fillRect(X(prev), 0, X(c.end) - X(prev), H);
+  }
+  // хук из пика — оранжевая полоса снизу: этот кусок ещё раз звучит в начале клипа
+  if (tl.hookSegs.length) {
+    x.fillStyle = 'rgba(255,149,0,0.9)';
+    for (const [a, b] of tl.hookSegs) x.fillRect(X(a), H - 5 * devicePixelRatio, Math.max(1, X(b) - X(a)), 5 * devicePixelRatio);
   }
   // слова над волной
   x.font = `${Math.round(10 * devicePixelRatio)}px -apple-system, sans-serif`;
@@ -1957,18 +2042,26 @@ function frame() {
   lastDrawKey = drawKey;
   const tl = getTimeline(c);
   checkBannerInsert(c, tl);
-  if (!video.paused) {
+  if (hookPlay.active && (hookPlay.clipId !== c.id || !tl.hookSegs.length)) hookPlay.active = false;
+  if (!video.paused && hookPlay.active) {
+    // хук: его куски по порядку, потом — начало клипа
+    const next = tl.hookNext(video.currentTime);
+    if (next === null) {
+      hookPlay.active = false;
+      video.currentTime = tl.bodySegs[0][0];
+    } else if (next > video.currentTime + 0.03) video.currentTime = next;
+  } else if (!video.paused) {
     // перескакиваем вырезанные паузы, как в готовом клипе
     const next = tl.nextKept(video.currentTime);
     if (next === null || video.currentTime >= c.end) {
-      if ($('#chk-loop').checked) seek(tl.segs[0][0]);
+      if ($('#chk-loop').checked) playFromStart(c, tl);
       else { video.pause(); seek(c.end); }
     } else if (next > video.currentTime + 0.03) seek(next);
   }
   const srcT = video.currentTime - c.start;
   // кадр ещё не готов (перемотка) — оставляем прежний, иначе текст наложится на старую картинку
   if (video.readyState < 2) { lastDrawKey = ''; return; }
-  const t = tl.toOut(video.currentTime, true);
+  const t = outTime(c, tl);
   if (withFiller) syncFiller(c, t);
   else if (!fillerVideo.paused) fillerVideo.pause();
   R.drawVideo(ctx, W, H, video, p, c, srcT, withFiller ? fillerVideo : null);
@@ -3712,7 +3805,7 @@ function checkBannerInsert(c, tl) {
   const list = insertsFor(tl.duration);
   const el = bannerMedia.el;
   if (!list.length || !bannerMedia.ready || !el || el.tagName !== 'VIDEO') return;
-  const t = tl.toOut(video.currentTime, true);
+  const t = outTime(c, tl);
   if (bannerPlay.clipId !== c.id) {
     if (bannerPlay.active) stopBannerPlay(true);
     bannerPlay.clipId = c.id;

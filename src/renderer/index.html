@@ -146,6 +146,11 @@
               </div>
               <label class="chk small"><input type="checkbox" id="f-fillers" /> Убирать «эээ», «ну,», «типа,», «короче,»</label>
               <p class="small muted field-note">Во вкладке «Текст» вырезанные слова зачёркнуты. ⌥-клик по слову — вырезать или вернуть.</p>
+              <label class="chk" title="Самый яркий кусок клипа (крик, смех, панчлайн) ещё раз в первые секунды — потом клип с начала"><input type="checkbox" id="f-hook" /> Хук из пика: лучший момент ещё раз в начале</label>
+              <div id="f-hook-opts" class="hidden">
+                <div class="row gap"><button id="f-hook-auto" class="ghost small">Подобрать заново</button><button id="f-hook-here" class="ghost small">С текущего места</button></div>
+                <p id="f-hook-info" class="small muted field-note"></p>
+              </div>
             </div>
 
             <div class="field" data-help="framing">Кадрирование

@@ -126,22 +126,34 @@ async function encode(args, key, total, onProgress, cwd) {
 
 // Склейка оставленных кусков (джамп-каты): trim/atrim по каждому куску и concat.
 // Короткие фейды звука на стыках убирают щелчки.
-function concatGraph(segs, clipStart, hasAudio) {
-  const n = segs.length;
-  const parts = [`[0:v]split=${n}${segs.map((_, i) => `[vs${i}]`).join('')}`];
-  if (hasAudio) parts.push(`[0:a]asplit=${n}${segs.map((_, i) => `[as${i}]`).join('')}`);
+// Хук берётся из отдельного входа 1 (тот же исходник с -ss на начало хука): если резать его из
+// входа 0, ffmpeg держал бы в памяти все кадры до пика — гигабайты на 1080p.
+function concatGraph(tl, clipStart, hasAudio) {
+  const groups = [
+    { segs: tl.hookSegs || [], input: 1, base: tl.hookSegs && tl.hookSegs.length ? tl.hookSegs[0][0] : 0, tag: 'h' },
+    { segs: tl.bodySegs || tl.segs, input: 0, base: clipStart, tag: 'b' },
+  ].filter((g) => g.segs.length);
+  const parts = [];
   let pairs = '';
-  segs.forEach(([a, b], i) => {
-    const s = (a - clipStart).toFixed(3);
-    const e = (b - clipStart).toFixed(3);
-    const len = b - a;
-    parts.push(`[vs${i}]trim=start=${s}:end=${e},setpts=PTS-STARTPTS[v${i}]`);
-    if (hasAudio) {
-      const f = Math.min(0.015, len / 4).toFixed(3);
-      parts.push(`[as${i}]atrim=start=${s}:end=${e},asetpts=PTS-STARTPTS,afade=t=in:d=${f},afade=t=out:st=${(len - f).toFixed(3)}:d=${f}[a${i}]`);
-      pairs += `[v${i}][a${i}]`;
-    } else pairs += `[v${i}]`;
-  });
+  let n = 0;
+  for (const g of groups) {
+    const k = g.segs.length;
+    parts.push(`[${g.input}:v]split=${k}${g.segs.map((_, i) => `[vs${g.tag}${i}]`).join('')}`);
+    if (hasAudio) parts.push(`[${g.input}:a]asplit=${k}${g.segs.map((_, i) => `[as${g.tag}${i}]`).join('')}`);
+    g.segs.forEach(([a, b], i) => {
+      const s = (a - g.base).toFixed(3);
+      const e = (b - g.base).toFixed(3);
+      const len = b - a;
+      const id = `${g.tag}${i}`;
+      parts.push(`[vs${id}]trim=start=${s}:end=${e},setpts=PTS-STARTPTS[v${id}]`);
+      if (hasAudio) {
+        const f = Math.min(0.015, len / 4).toFixed(3);
+        parts.push(`[as${id}]atrim=start=${s}:end=${e},asetpts=PTS-STARTPTS,afade=t=in:d=${f},afade=t=out:st=${(len - f).toFixed(3)}:d=${f}[a${id}]`);
+        pairs += `[v${id}][a${id}]`;
+      } else pairs += `[v${id}]`;
+      n++;
+    });
+  }
   parts.push(`${pairs}concat=n=${n}:v=1:a=${hasAudio ? 1 : 0}[vcat]${hasAudio ? '[acat]' : ''}`);
   return parts.join(';');
 }
@@ -156,6 +168,8 @@ async function exportClip({ project, clip, index, frames, settings, key, words, 
   const span = clip.end - clip.start;
   const tl = Cuts.timeline(clip, words || []);
   const jump = tl.segs.length > 1 || Math.abs(tl.duration - span) > 0.05;
+  // хук из пика — отдельный вход 1 (см. concatGraph); остальные входы сдвигаются на один
+  const hookIn = tl.hookSegs && tl.hookSegs.length ? 1 : 0;
   const duration = tl.duration;
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'clipping-'));
@@ -181,12 +195,12 @@ async function exportClip({ project, clip, index, frames, settings, key, words, 
       const fp = settings.fillerPath;
       if (!fp || !fs.existsSync(fp)) throw new Error(tr('Не выбрано видео для «Игры снизу» (или файл удалён). Выберите его в «Кадрировании».'));
       const fd = await mediaDuration(fp);
-      filler = { path: fp, index: hasOverlay ? 2 : 1, offset: Layout.fillerOffset(clip, fd, duration) };
+      filler = { path: fp, index: 1 + hookIn + (hasOverlay ? 1 : 0), offset: Layout.fillerOffset(clip, fd, duration) };
     }
     let graph;
     let aLab = null; // звук клипа в графе (до выравнивания громкости)
     if (jump) {
-      graph = concatGraph(tl.segs, clip.start, project.hasAudio) + ';' + videoGraph(project, clip, tmp, duration, fps, '[vcat]', tl, filler && filler.index);
+      graph = concatGraph(tl, clip.start, project.hasAudio) + ';' + videoGraph(project, clip, tmp, duration, fps, '[vcat]', tl, filler && filler.index);
       if (project.hasAudio) aLab = '[acat]';
     } else {
       graph = videoGraph(project, clip, tmp, duration, fps, '[0:v]', null, filler && filler.index);
@@ -240,11 +254,16 @@ async function exportClip({ project, clip, index, frames, settings, key, words, 
       vCur = '[bfz]';
     }
     // субтитры (кадры оверлея уже с пустым местом на время баннера — см. renderer)
-    if (hasOverlay) graph += `;[1:v]format=yuva420p,setpts=PTS-STARTPTS[ov];${vCur}[ov]overlay=0:0:eof_action=pass:format=yuv420${vEnd}`;
+    if (hasOverlay) graph += `;[${1 + hookIn}:v]format=yuva420p,setpts=PTS-STARTPTS[ov];${vCur}[ov]overlay=0:0:eof_action=pass:format=yuv420${vEnd}`;
     else graph += `;${vCur}null${vEnd}`;
     const inputs = (hwDecode) => {
       const hw = hwDecode ? ['-hwaccel', 'videotoolbox'] : [];
       const a = ['-y', '-hide_banner', '-nostats', ...hw, '-ss', clip.start.toFixed(3), '-t', span.toFixed(3), '-i', project.sourcePath];
+      if (hookIn) {
+        const h0 = tl.hookSegs[0][0];
+        const h1 = tl.hookSegs[tl.hookSegs.length - 1][1];
+        a.push(...hw, '-ss', h0.toFixed(3), '-t', (h1 - h0 + 0.1).toFixed(3), '-i', project.sourcePath);
+      }
       if (hasOverlay) a.push('-f', 'concat', '-safe', '0', '-i', path.join(tmp, 'overlay.txt'));
       if (filler) a.push('-stream_loop', '-1', ...hw, '-ss', filler.offset.toFixed(3), '-i', filler.path);
       // баннер: картинка — один кадр по кругу, GIF и видео — по кругу (в режиме «Пауза» видео — один раз)
@@ -260,7 +279,7 @@ async function exportClip({ project, clip, index, frames, settings, key, words, 
       }
       return a;
     };
-    const bannerIndex = 1 + (hasOverlay ? 1 : 0) + (filler ? 1 : 0);
+    const bannerIndex = 1 + hookIn + (hasOverlay ? 1 : 0) + (filler ? 1 : 0);
     if (withBanner) {
       // зелёный фон баннера (хромакей) вырезается
       const ck = banner.chroma && banner.chroma.on ? `chromakey=${banner.chroma.color || '0x00FF00'}:${Number(banner.chroma.similarity) || 0.22}:${Number(banner.chroma.blend) || 0.08},` : '';

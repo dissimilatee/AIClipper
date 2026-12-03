@@ -80,10 +80,15 @@
       if (we <= clip.start || ws >= clip.end) continue;
       const s = tl.toOut(Math.max(clip.start, ws), true);
       const e = tl.toOut(Math.min(clip.end, we), true);
-      if (e - s < 0.02) continue;
-      out.push({ t: w.t, s, e, i });
+      if (e - s >= 0.02) out.push({ t: w.t, s, e, i });
+      // слово из хука звучит ещё и в самом начале клипа
+      if (tl.hookSegs && tl.hookSegs.length) {
+        const hs = tl.hookToOut(Math.max(ws, tl.hookSegs[0][0]));
+        const he = tl.hookToOut(Math.min(we, tl.hookSegs[tl.hookSegs.length - 1][1]));
+        if (hs != null && he != null && he - hs >= 0.02) out.push({ t: w.t, s: hs, e: he, i, h: true });
+      }
     }
-    return out;
+    return out.sort((a, b) => a.s - b.s);
   }
 
   // Разбиваем на короткие группы по 2–4 слова — так читаются субтитры в шортсах.
@@ -101,7 +106,8 @@
         g.words.length >= per ||
         chars + w.t.length > maxChars ||
         (prev && w.s - prev.e > 0.6) ||
-        (prev && /[.!?…,:;]$/.test(prev.t));
+        (prev && /[.!?…,:;]$/.test(prev.t)) ||
+        (prev && Boolean(prev.h) !== Boolean(w.h)); // хук и начало клипа — разные строки
       if (breakBefore) {
         g = { words: [] };
         groups.push(g);
